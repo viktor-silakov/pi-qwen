@@ -78,7 +78,8 @@ in the log.
 
 On a 32 GB Mac, start with these overrides and repeat the smoke test. The 26G
 budget is a starting point. Available memory and model layout determine whether
-the engine can start.
+the engine can start. The 256K preset with a 26G budget passed the short smoke
+test on an M5 Pro with 48 GB of unified memory. Verify it on the target Mac.
 
 ```sh
 export PI_QWEN4_CONTEXT=256k
@@ -99,7 +100,10 @@ still fail if the weights exceed available memory.
   Later sessions can request that context or a smaller one. Close all sessions
   before increasing capacity or changing the budget.
 - If startup fails, inspect `.state/qwen4/splash.log` in the checkout. If output
-  is truncated, inspect the output budget before changing the context window.
+  is truncated, use a larger `--max-tokens` value within the current window or
+  lower `--effort` to leave more of the output budget for the answer.
+- If Pi warns that `fd` or `ripgrep` is unavailable in offline mode, install
+  them with `brew install fd ripgrep` and confirm that they are on `PATH`.
 
 The optional `--backend ollama` uses an existing Ollama installation with
 `qwen4:35b-a3b-nvfp4` already available. Its default context is 8k.
