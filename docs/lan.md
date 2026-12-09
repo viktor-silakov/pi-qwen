@@ -168,9 +168,48 @@ pi-qwen4-remote --effort off --max-tokens 64 -- \
 
 `--system-agents` loads `~/.agents/AGENTS.md` and `~/.agents/skills` **on the
 client**. These must exist there. The client's context and memory default to
-the server's current values, unless explicitly supplied on the command line.
+the server's current values, unless supplied by CLI flags or environment defaults.
 The default effort is `low`; default output is half the context, capped at 16K.
 Pass native Pi options after `--`.
+
+### Client defaults from environment variables
+
+Set defaults in the **client's** `~/.zshrc` (or `~/.bashrc` for Bash):
+
+```sh
+export PI_QWEN4_CONTEXT=128k
+export PI_QWEN4_EFFORT=medium
+export PI_QWEN4_MAX_TOKENS=8k
+export PI_QWEN4_TEMPERATURE=0.3
+# Optional:
+export PI_QWEN4_MEMORY=26G
+export PI_QWEN4_TOP_P=0.9
+export PI_QWEN4_TOP_K=40
+export PI_QWEN4_SEED=42
+export PI_QWEN4_REPEAT_PENALTY=1.05
+export PI_QWEN4_SYSTEM_AGENTS=1
+```
+
+Then reload the shell config and run `pi-qwen4-remote`. Server address and API
+key remain `PI_QWEN4_SERVER` and `PI_QWEN4_API_KEY` as described above.
+The system-agents setting requires the client's global rules and skills to exist.
+Boolean values accept `1/0`, `true/false`, `yes/no`, and `on/off`.
+
+Explicit CLI flags override environment defaults, including
+`--no-system-agents` to disable rules/skills enabled by the environment:
+
+```sh
+pi-qwen4-remote --context 256k --effort high
+pi-qwen4-remote --no-system-agents
+```
+
+Unset or empty variables keep the ordinary defaults: current server context
+and memory, low effort, automatic output budget, and backend sampling defaults.
+Use `unset PI_QWEN4_TEMPERATURE` to stop overriding a sampling default.
+Invalid values fail with an error; an explicit CLI value replaces even an
+invalid environment value. Context/memory still respect server limits and may
+restart Splash. `/qwen` changes options for the current session without
+modifying these environment variables.
 
 ## Change settings inside Pi
 

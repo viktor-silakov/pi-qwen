@@ -11,32 +11,65 @@ from urllib.parse import urlsplit
 from qwen4_common import ROOT, local, request_json, validate_capacity, validate_sampling
 
 
+def environment_defaults(args, parser):
+    options = {
+        "context": ("PI_QWEN4_CONTEXT", local.tokens),
+        "memory": ("PI_QWEN4_MEMORY", str),
+        "effort": ("PI_QWEN4_EFFORT", str),
+        "max_tokens": ("PI_QWEN4_MAX_TOKENS", local.tokens),
+        "temperature": ("PI_QWEN4_TEMPERATURE", float),
+        "top_p": ("PI_QWEN4_TOP_P", float),
+        "top_k": ("PI_QWEN4_TOP_K", int),
+        "seed": ("PI_QWEN4_SEED", int),
+        "repeat_penalty": ("PI_QWEN4_REPEAT_PENALTY", float),
+    }
+    for option, (name, convert) in options.items():
+        value = os.environ.get(name, "").strip()
+        if getattr(args, option) is None and value:
+            try:
+                setattr(args, option, convert(value))
+            except (ValueError, argparse.ArgumentTypeError):
+                parser.error(f"{name}: invalid value {value!r}")
+    if args.effort is None:
+        args.effort = "low"
+    if args.effort not in local.EFFORTS:
+        parser.error("PI_QWEN4_EFFORT must be one of: " + ", ".join(local.EFFORTS))
+    if args.system_agents is None:
+        value = os.environ.get("PI_QWEN4_SYSTEM_AGENTS", "").strip().lower()
+        if value not in ("", "0", "1", "false", "true", "no", "yes", "off", "on"):
+            parser.error("PI_QWEN4_SYSTEM_AGENTS must be 1/0, true/false, yes/no, or on/off")
+        args.system_agents = value in ("1", "true", "yes", "on")
+    validate_capacity(args.context if args.context is not None else 2048, args.memory or "1G")
+
+
 def main():
     if os.environ.get("PI_QWEN4_REMOTE_STATE"):
         local.STATE = Path(os.environ["PI_QWEN4_REMOTE_STATE"]).expanduser().resolve()
         local.LOCK = local.STATE / "lifecycle.lock"
     parser = argparse.ArgumentParser(
         description="Connect Pi to a LAN Qwen4 server; change live options with /qwen.",
-        epilog="Pass native Pi options after --. No model weights are needed on this computer.",
+        epilog="CLI flags override PI_QWEN4_* environment defaults. Pass native Pi options after --. No model weights are needed on this computer.",
         allow_abbrev=False)
     parser.add_argument("--server", default=os.environ.get("PI_QWEN4_SERVER"), help="server URL or PI_QWEN4_SERVER")
     parser.add_argument("--token-file", type=Path, default=Path.home() / ".config/pi-qwen4/client-token",
                         help="bearer token file; PI_QWEN4_API_KEY takes precedence")
-    parser.add_argument("--context", "-C", type=local.tokens, help="context capacity; defaults to the current server value")
-    parser.add_argument("--memory", help="Splash memory budget (for example, 26G); may restart the server")
-    parser.add_argument("--effort", "--thinking", choices=local.EFFORTS, default="low")
-    parser.add_argument("--max-tokens", type=local.tokens)
-    parser.add_argument("--temperature", type=float)
-    parser.add_argument("--top-p", type=float)
-    parser.add_argument("--top-k", type=int)
-    parser.add_argument("--seed", type=int)
-    parser.add_argument("--repeat-penalty", type=float)
-    parser.add_argument("--system-agents", action="store_true", help="load this client's ~/.agents rules and skills")
+    parser.add_argument("--context", "-C", type=local.tokens, help="context capacity or PI_QWEN4_CONTEXT; otherwise current server value")
+    parser.add_argument("--memory", help="Splash budget or PI_QWEN4_MEMORY (for example, 26G); may restart the server")
+    parser.add_argument("--effort", "--thinking", choices=local.EFFORTS, help="PI_QWEN4_EFFORT (default: low)")
+    parser.add_argument("--max-tokens", type=local.tokens, help="PI_QWEN4_MAX_TOKENS")
+    parser.add_argument("--temperature", type=float, help="PI_QWEN4_TEMPERATURE")
+    parser.add_argument("--top-p", type=float, help="PI_QWEN4_TOP_P")
+    parser.add_argument("--top-k", type=int, help="PI_QWEN4_TOP_K")
+    parser.add_argument("--seed", type=int, help="PI_QWEN4_SEED")
+    parser.add_argument("--repeat-penalty", type=float, help="PI_QWEN4_REPEAT_PENALTY")
+    parser.add_argument("--system-agents", action=argparse.BooleanOptionalAction,
+                        help="load this client's ~/.agents rules and skills; PI_QWEN4_SYSTEM_AGENTS=1 enables by default")
     parser.add_argument("--status", action="store_true", help="print server status and exit")
     parser.add_argument("--configure-only", action="store_true", help="apply context/memory, print status, and exit")
     argv = sys.argv[1:]
     separator = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:separator])
+    environment_defaults(args, parser)
     pi_args = argv[separator + 1:]
     endpoint = (args.server or "").rstrip("/")
     url = urlsplit(endpoint)

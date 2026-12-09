@@ -76,7 +76,17 @@ Run inference on one Mac and Pi with its tools on another computer:
 pi-qwen4-remote --server http://192.0.2.10:8787 --system-agents
 ```
 
-In the remote Pi session, change settings without exiting:
+Client defaults can also be set in your shell configuration:
+
+```sh
+export PI_QWEN4_CONTEXT=128k
+export PI_QWEN4_EFFORT=medium
+export PI_QWEN4_MAX_TOKENS=8k
+export PI_QWEN4_TEMPERATURE=0.3
+```
+
+Explicit flags override these defaults. See the LAN guide for memory, sampling
+and global-instruction environment settings. In a running remote Pi session:
 
 ```text
 /qwen
