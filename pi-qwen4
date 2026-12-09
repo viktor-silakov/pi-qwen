@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, build_opener, ProxyHandler
+
+
+ROOT = Path(__file__).resolve().parent
+STATE = ROOT / ".state" / "qwen4"
+SOCKET = STATE / "clients.sock"
+LOCK = STATE / "lifecycle.lock"
+SPLASH_HOME = Path(os.environ.get("PI_QWEN4_SPLASH_DIR", Path.home() / ".local/share/pi-qwen4-splash")).expanduser().resolve()
+ISOLATED_PI = Path.home() / ".local/share/pi-qwen4/pi/bin/pi"
+MODEL = "qwen4:35b-a3b-nvfp4"
+SPLASH_MODEL = "local/qwen4"
+PROVIDER = "qwen4-local"
+EFFORTS = ("off", "low", "medium", "high", "xhigh", "max")
+SAMPLING_OPTIONS = ("temperature", "top_p", "top_k", "seed", "repeat_penalty")
+DEFAULT_OUTPUT_CEILING = 16 * 1024
+MAX_CONTEXT = 1024 * 1024
+SPLASH_CONTEXT = MAX_CONTEXT
+HTTP = build_opener(ProxyHandler({}))
+
+
+def call(endpoint, path, payload=None):
+    body = json.dumps(payload).encode() if payload is not None else None
+    request = Request(endpoint + path, body, {"Content-Type": "application/json"})
+    with HTTP.open(request, timeout=30) as response:
+        return json.load(response)
+
+
+def link_model(store):
+    source = Path(os.environ.get("OLLAMA_MODELS", Path.home() / ".ollama" / "models")).expanduser()
+    manifest_path = Path("manifests/registry.ollama.ai/library/qwen4/35b-a3b-nvfp4")
+    manifest = json.loads((source / manifest_path).read_bytes())
+    (store / manifest_path).parent.mkdir(parents=True)
+    shutil.copyfile(source / manifest_path, store / manifest_path)
+    (store / "blobs").mkdir()
+    digests = {entry["digest"] for entry in [manifest["config"], *manifest["layers"]]}
+    for digest in digests:
+        filename = digest.replace(":", "-", 1)
+        os.link(source / "blobs" / filename, store / "blobs" / filename)
+
+
+def stop_server(server):
+    try:
+        os.killpg(server.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        server.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(server.pid, signal.SIGKILL)
+        server.wait()
+
+
+@contextmanager
+def ollama_server():
+    log_path = STATE / "ollama.log"
+    with tempfile.TemporaryDirectory(prefix="models-", dir=STATE) as temporary:
+        link_model(Path(temporary))
+        env = dict(os.environ, OLLAMA_HOST="127.0.0.1:0", OLLAMA_MODELS=temporary,
+                   OLLAMA_KEEP_ALIVE="-1", OLLAMA_NUM_PARALLEL="1", OLLAMA_MAX_LOADED_MODELS="1",
+                   OLLAMA_NOPRUNE="1", OLLAMA_NO_CLOUD="1")
+        with log_path.open("ab") as log, log_path.open("rb") as reader:
+            reader.seek(0, os.SEEK_END)
+            server = subprocess.Popen(["ollama", "serve"], env=env, stdin=subprocess.DEVNULL,
+                                      stdout=log, stderr=log, start_new_session=True)
+            try:
+                deadline = time.monotonic() + 30
+                while server.poll() is None and time.monotonic() < deadline:
+                    match = re.search(rb"Listening on (127\.0\.0\.1:\d+)", reader.read())
+                    if match:
+                        yield "http://" + match[1].decode(), server
+                        return
+                    time.sleep(0.05)
+                raise RuntimeError("The managed Ollama server did not start.")
+            finally:
+                stop_server(server)
+
+
+def splash_command(context):
+    memory = os.environ.get("PI_QWEN4_SPLASH_MEMORY", "34G").upper()
+    if not re.fullmatch(r"[1-9][0-9]*[MG]", memory):
+        raise RuntimeError("PI_QWEN4_SPLASH_MEMORY must be a positive size in M or G (for example, 34G)")
+    package = SPLASH_HOME / "splash-1.7.7-arm64-macos26"
+    runtime = package / "python/bin/python3"
+    launcher = package / "install/launcher.py"
+    target = SPLASH_HOME / "ollama-qwen4-splash"
+    draft = SPLASH_HOME / "qwen4-draft"
+    for path in (runtime, launcher, target / "config.json", draft / "model.safetensors"):
+        if not path.is_file():
+            raise RuntimeError(f"Missing Splash component: {path}")
+    return [str(runtime), str(launcher), "serve", "--model", SPLASH_MODEL,
+            "--model-dir", str(target), "--draft-model", str(draft), "--language-only",
+            "--max-context", str(context), "--max-memory", memory, "--host", "127.0.0.1",
+            "--offline", "--allow-idle-sleep"]
+
+
+@contextmanager
+def splash_server(context):
+    log_path = STATE / "splash.log"
+    with socket.socket(socket.AF_INET) as available:
+        available.bind(("127.0.0.1", 0))
+        port = available.getsockname()[1]
+    command = [*splash_command(context), "--port", str(port)]
+    env = dict(os.environ, SPLASH_DATA_DIR=str(SPLASH_HOME / "data"))
+    with log_path.open("ab") as log, log_path.open("rb") as reader:
+        reader.seek(0, os.SEEK_END)
+        server = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                  stderr=log, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 150
+            while server.poll() is None and time.monotonic() < deadline:
+                match = re.search(rb"Ready[^\r\n]+(http://127\.0\.0\.1:\d+)", reader.read())
+                if match:
+                    endpoint = match[1].decode()
+                    yield endpoint, server
+                    return
+                time.sleep(0.1)
+            raise RuntimeError(f"The managed Splash server did not start. See {log_path}")
+        finally:
+            stop_server(server)
+
+
+def accept_client(listener, selector, server_info):
+    client, _ = listener.accept()
+    try:
+        client.sendall(server_info)
+    except OSError:
+        client.close()
+        return
+    selector.register(client, selectors.EVENT_READ)
+
+
+def serve_clients(listener, server_info, server):
+    with selectors.DefaultSelector() as selector:
+        selector.register(listener, selectors.EVENT_READ)
+        launch_deadline = time.monotonic() + 10
+        had_client = False
+        with LOCK.open("a") as lock:
+            while server.poll() is None:
+                for key, _ in selector.select(timeout=0.2):
+                    if key.fileobj is listener:
+                        accept_client(listener, selector, server_info)
+                        had_client = True
+                    else:
+                        client = key.fileobj
+                        try:
+                            data = client.recv(1)
+                        except OSError:
+                            data = b""
+                        if not data:
+                            selector.unregister(client)
+                            client.close()
+                if len(selector.get_map()) > 1 or (not had_client and time.monotonic() < launch_deadline):
+                    continue
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                # A launcher can have connected just before we acquired the lock.
+                try:
+                    accept_client(listener, selector, server_info)
+                except BlockingIOError:
+                    SOCKET.unlink(missing_ok=True)
+                    stop_server(server)
+                    return
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def supervise(backend, context):
+    def terminate(_signal, _frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGHUP, terminate)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(SOCKET))
+        listener.listen()
+        listener.setblocking(False)
+        context_manager = splash_server(context) if backend == "splash" else ollama_server()
+        with context_manager as (endpoint, server):
+            info = {"endpoint": endpoint, "backend": backend}
+            if backend == "splash":
+                info["context"] = call(endpoint, "/status")["maximum_context_tokens"]
+            serve_clients(listener, json.dumps(info).encode() + b"\n", server)
+
+
+def connect():
+    client = socket.socket(socket.AF_UNIX)
+    try:
+        client.connect(str(SOCKET))
+        return client
+    except (FileNotFoundError, ConnectionRefusedError):
+        client.close()
+        return None
+
+
+def acquire_client(backend, context):
+    with LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        client = connect()
+        if client is not None:
+            return client
+        SOCKET.unlink(missing_ok=True)
+        log_path = STATE / f"{backend}.log"
+        log_path.write_bytes(b"")
+        with log_path.open("ab") as log:
+            supervisor = subprocess.Popen([sys.executable, str(ROOT / "pi-qwen4"), "--serve", backend, str(context)],
+                                          stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                          start_new_session=True)
+        deadline = time.monotonic() + 10
+        while supervisor.poll() is None and time.monotonic() < deadline:
+            client = connect()
+            if client is not None:
+                return client
+            time.sleep(0.05)
+        raise RuntimeError(f"Could not start the server supervisor. See {log_path}")
+
+
+def model_variant(endpoint, parameters):
+    fingerprint = hashlib.sha256(json.dumps(parameters, sort_keys=True).encode()).hexdigest()[:16]
+    alias = f"pi-qwen4:{fingerprint}"
+    with LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            call(endpoint, "/api/show", {"model": alias})
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+            call(endpoint, "/api/create", {"model": alias, "from": MODEL,
+                                          "parameters": parameters, "stream": False})
+    return alias
+
+
+def pi_profile():
+    profile = STATE / "pi"
+    shared_profile = Path(os.environ.get("PI_CODING_AGENT_DIR", Path.home() / ".pi" / "agent")).expanduser()
+    with LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        profile.mkdir(mode=0o700, exist_ok=True)
+        for name in ("fd", "rg"):
+            binary = shared_profile / "bin" / name
+            if not binary.is_file() or not os.access(binary, os.X_OK):
+                continue
+            directory = profile / "bin"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            try:
+                (directory / name).symlink_to(binary.resolve())
+            except FileExistsError:
+                pass
+        try:
+            with (profile / "settings.json").open("x") as settings:
+                json.dump({"compaction": {"reserveTokens": 1024, "keepRecentTokens": 1024},
+                           "branchSummary": {"reserveTokens": 1024}}, settings, indent=2)
+                settings.write("\n")
+        except FileExistsError:
+            pass
+    return profile
+
+
+def tokens(value):
+    match = re.fullmatch(r"([1-9][0-9]*)([km])?", value.lower())
+    if not match:
+        raise argparse.ArgumentTypeError("expected a positive token count (for example, 8192, 8k, or 1m)")
+    return int(match[1]) * {None: 1, "k": 1024, "m": 1024**2}[match[2]]
+
+
+def launch():
+    parser = argparse.ArgumentParser(description="Run Pi with local Qwen4 and a shared, session-scoped server.",
+                                     epilog="Pass Pi options and prompts after -- (for example, -- -p 'Hello').",
+                                     allow_abbrev=False)
+    parser.add_argument("--backend", choices=("splash", "ollama"), default="splash", help="inference engine (default: Splash)")
+    parser.add_argument("--context", "-C", type=tokens, help="context window (default: 1m with Splash, 8k with Ollama)")
+    parser.add_argument("--effort", "--thinking", choices=EFFORTS, default="low", help="thinking effort (default: low)")
+    parser.add_argument("--system-agents", action="store_true", help="load instructions and skills from ~/.agents")
+    parser.add_argument("--max-tokens", type=tokens, help="output limit (default: half the context, up to 16k)")
+    parser.add_argument("--temperature", type=float, help="sampling temperature")
+    parser.add_argument("--top-p", type=float, help="nucleus sampling threshold")
+    parser.add_argument("--top-k", type=int, help="maximum number of sampled candidates")
+    parser.add_argument("--seed", type=int, help="sampling seed")
+    parser.add_argument("--repeat-penalty", type=float, help="penalty for repeated tokens")
+    argv = sys.argv[1:]
+    separator = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:separator])
+    pi_args = argv[separator + 1:]
+    if args.system_agents:
+        agents_dir = Path.home() / ".agents"
+        instructions = agents_dir / "AGENTS.md"
+        skills = agents_dir / "skills"
+        if not instructions.is_file() or not os.access(instructions, os.R_OK):
+            parser.error(f"--system-agents requires a readable file at {instructions}")
+        if not skills.is_dir() or not os.access(skills, os.R_OK | os.X_OK):
+            parser.error(f"--system-agents requires a readable directory at {skills}")
+        pi_args = ["--append-system-prompt", str(instructions), "--skill", str(skills), *pi_args]
+    context = args.context
+    if context is None:
+        context = SPLASH_CONTEXT if args.backend == "splash" else 8192
+        if args.backend == "splash" and "PI_QWEN4_CONTEXT" in os.environ:
+            try:
+                context = tokens(os.environ["PI_QWEN4_CONTEXT"])
+            except argparse.ArgumentTypeError as error:
+                parser.error(f"PI_QWEN4_CONTEXT: {error}")
+    if not 2048 <= context <= MAX_CONTEXT:
+        parser.error("context must be between 2048 and 1048576 tokens")
+    maximum = args.max_tokens or min(DEFAULT_OUTPUT_CEILING, context // 2)
+    if maximum >= context:
+        parser.error("--max-tokens must be less than --context")
+    parameters = {}
+    for name in SAMPLING_OPTIONS:
+        value = getattr(args, name)
+        if value is None:
+            continue
+        if not math.isfinite(value) or value < 0 or (name == "top_p" and value > 1):
+            parser.error(f"invalid --{name.replace('_', '-')}: {value}")
+        parameters[name] = value
+    if args.backend == "splash":
+        splash_command(context)
+        if args.temperature is not None and args.temperature > 2:
+            parser.error("Splash requires --temperature between 0 and 2")
+        for name in ("top_p", "repeat_penalty"):
+            if parameters.get(name) == 0:
+                parser.error(f"Splash requires --{name.replace('_', '-')} to be positive")
+    pi = str(ISOLATED_PI) if ISOLATED_PI.is_file() else shutil.which("pi")
+    if not pi or not os.access(pi, os.X_OK):
+        parser.error(f"install Pi at {ISOLATED_PI} or put pi on PATH")
+    if args.backend == "ollama" and not shutil.which("ollama"):
+        parser.error("ollama was not found on PATH")
+
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with acquire_client(args.backend, context) as socket_lease:
+        socket_lease.settimeout(160)
+        with socket_lease.makefile("rb") as message:
+            info = message.readline()
+        if not info:
+            raise RuntimeError(f"The server closed before it was ready. See {STATE / (args.backend + '.log')}")
+        server = json.loads(info)
+        if server["backend"] != args.backend:
+            raise RuntimeError(f"Close the existing {server['backend']} Pi sessions before starting {args.backend}")
+        endpoint = server["endpoint"]
+        if args.backend == "splash":
+            cap = server["context"]
+            if context > cap:
+                raise RuntimeError(f"Splash is serving {cap:,} tokens. Close existing Pi sessions before requesting {context:,}")
+            variant = SPLASH_MODEL
+            if "repeat_penalty" in parameters:
+                parameters["repetition_penalty"] = parameters.pop("repeat_penalty")
+        else:
+            variant = model_variant(endpoint, {"num_ctx": context, **parameters})
+            parameters = {}
+        settings = json.dumps(dict(endpoint=endpoint, variant=variant, model=MODEL, provider=PROVIDER,
+                                   context=context, maxTokens=maximum, backend=args.backend, sampling=parameters))
+        env = dict(os.environ, PI_CODING_AGENT_DIR=str(pi_profile()), PI_OFFLINE="1", PI_TELEMETRY="0",
+                   PI_QWEN4_CONFIG=settings)
+        # Keep the lease open across exec so the kernel releases it even if Pi is killed.
+        socket_lease.set_inheritable(True)
+        os.execve(pi, [pi, "-e", str(ROOT / "qwen4-provider.ts"), "--provider", PROVIDER,
+                       "--model", MODEL, "--thinking", args.effort, *pi_args], env)
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) == 4 and sys.argv[1] == "--serve":
+            supervise(sys.argv[2], int(sys.argv[3]))
+        else:
+            launch()
+    except (OSError, RuntimeError, ValueError) as error:
+        sys.exit(f"pi-qwen4: {error}")
