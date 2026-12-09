@@ -64,7 +64,7 @@ also works with VS Term port forwarding. Run this in a terminal on the client
 Mac, replacing `inference-mac` with the existing VS Term tunnel name:
 
 ```sh
-vsterm forward inference-mac 8000:localhost:8000
+vsterm forward inference-mac 8000:127.0.0.1:8000
 ```
 
 Leave the forwarding process running and use the same loopback URL in Pi.
