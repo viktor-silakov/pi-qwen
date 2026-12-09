@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Persistent LAN inference server; no Pi session is started here."""
+import sys
+from qwen4_server import main
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as error:
+        sys.exit(f"pi-qwen4-server: {error}")

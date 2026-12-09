@@ -51,3 +51,41 @@ Pass native Pi options after `--`. Use `pi-qwen4 --help` for all wrapper flags.
 discovers shared skills automatically with its standard discovery.
 
 For setup and maintenance tasks, see [AGENTS.md](AGENTS.md).
+
+## LAN server and remote Pi client
+
+Install just the client on a Mac or Linux computer (Python 3.9+, Node.js 22.19+
+and npm required):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/viktor-silakov/pi-qwen/main/install-remote.sh | bash
+```
+
+The installer adds `~/.local/bin/pi-qwen4-remote` and installs Pi 0.84.2
+privately. It does not download model weights. Run the same command to update;
+sessions are preserved. Copy the server token as described in the
+[LAN setup guide](docs/lan.md), then connect:
+
+Run inference on one Mac and Pi with its tools on another computer:
+
+```sh
+# Inference Mac: stays running without a Pi session
+./pi-qwen4-server --host 0.0.0.0 --port 8787 --context 256k --memory 26G
+
+# Client: use the server Mac's LAN address and a copy of its token file
+pi-qwen4-remote --server http://192.0.2.10:8787 --system-agents
+```
+
+In the remote Pi session, change settings without exiting:
+
+```text
+/qwen
+/qwen context=128k effort=medium max-tokens=8k temperature=0.3
+```
+
+Context and memory changes restart Splash between requests. Effort, output
+limits and sampling change per request. The gateway streams replies, requires
+a bearer token, and keeps running after clients exit. After five minutes idle,
+it unloads Splash to release resources; the next request wakes it automatically.
+Set `--idle-timeout 10m` to change the delay, or `--idle-timeout 0` to disable it. See the
+[LAN setup guide](docs/lan.md) for installation, token transfer and API examples.

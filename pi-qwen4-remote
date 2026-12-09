@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Run Pi against a pi-qwen4-server on another machine."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from urllib.parse import urlsplit
+
+from qwen4_common import ROOT, local, request_json, validate_capacity, validate_sampling
+
+
+def main():
+    if os.environ.get("PI_QWEN4_REMOTE_STATE"):
+        local.STATE = Path(os.environ["PI_QWEN4_REMOTE_STATE"]).expanduser().resolve()
+        local.LOCK = local.STATE / "lifecycle.lock"
+    parser = argparse.ArgumentParser(
+        description="Connect Pi to a LAN Qwen4 server; change live options with /qwen.",
+        epilog="Pass native Pi options after --. No model weights are needed on this computer.",
+        allow_abbrev=False)
+    parser.add_argument("--server", default=os.environ.get("PI_QWEN4_SERVER"), help="server URL or PI_QWEN4_SERVER")
+    parser.add_argument("--token-file", type=Path, default=Path.home() / ".config/pi-qwen4/client-token",
+                        help="bearer token file; PI_QWEN4_API_KEY takes precedence")
+    parser.add_argument("--context", "-C", type=local.tokens, help="context capacity; defaults to the current server value")
+    parser.add_argument("--memory", help="Splash memory budget (for example, 26G); may restart the server")
+    parser.add_argument("--effort", "--thinking", choices=local.EFFORTS, default="low")
+    parser.add_argument("--max-tokens", type=local.tokens)
+    parser.add_argument("--temperature", type=float)
+    parser.add_argument("--top-p", type=float)
+    parser.add_argument("--top-k", type=int)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--repeat-penalty", type=float)
+    parser.add_argument("--system-agents", action="store_true", help="load this client's ~/.agents rules and skills")
+    parser.add_argument("--status", action="store_true", help="print server status and exit")
+    parser.add_argument("--configure-only", action="store_true", help="apply context/memory, print status, and exit")
+    argv = sys.argv[1:]
+    separator = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:separator])
+    pi_args = argv[separator + 1:]
+    endpoint = (args.server or "").rstrip("/")
+    url = urlsplit(endpoint)
+    if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment or url.path:
+        parser.error("--server must be an http(s) URL with host and optional port, without a path or credentials")
+    token = os.environ.get("PI_QWEN4_API_KEY")
+    if not token:
+        if not args.token_file.is_file():
+            parser.error(f"copy the server token to {args.token_file} or set PI_QWEN4_API_KEY")
+        token = args.token_file.read_text().strip()
+    if not token or any(char.isspace() for char in token):
+        parser.error("invalid bearer token")
+    sampling = {name: getattr(args, name) for name in local.SAMPLING_OPTIONS if getattr(args, name) is not None}
+    if "repeat_penalty" in sampling:
+        sampling["repetition_penalty"] = sampling.pop("repeat_penalty")
+    validate_sampling(sampling)
+    state = request_json(endpoint, "/status", token)
+    if args.status:
+        print(json.dumps(state, indent=2))
+        return
+    context = args.context if args.context is not None else state["context"]
+    memory = (args.memory or state["memory"]).upper()
+    validate_capacity(context, memory)
+    maximum = args.max_tokens or min(local.DEFAULT_OUTPUT_CEILING, context // 2)
+    if maximum >= context:
+        parser.error("--max-tokens must be less than --context")
+    pi = str(local.ISOLATED_PI) if local.ISOLATED_PI.is_file() else shutil.which("pi")
+    if not args.configure_only and (not pi or not os.access(pi, os.X_OK)):
+        parser.error(f"install Pi 0.84.2 at {local.ISOLATED_PI}")
+    if args.system_agents:
+        instructions = Path.home() / ".agents/AGENTS.md"
+        skills = Path.home() / ".agents/skills"
+        if not instructions.is_file() or not skills.is_dir():
+            parser.error("--system-agents requires ~/.agents/AGENTS.md and ~/.agents/skills on this client")
+        pi_args = ["--append-system-prompt", str(instructions), "--skill", str(skills), *pi_args]
+    state = request_json(endpoint, "/configure", token, {"context": context, "memory": memory})
+    if args.configure_only:
+        print(json.dumps(state, indent=2))
+        return
+    local.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    settings = dict(endpoint=endpoint, variant=local.SPLASH_MODEL, model=local.MODEL,
+                    provider="qwen4-lan", context=context, maxTokens=maximum,
+                    backend="splash", sampling=sampling, remote=True, memory=memory)
+    env = dict(os.environ, PI_CODING_AGENT_DIR=str(local.pi_profile()), PI_OFFLINE="1", PI_TELEMETRY="0",
+               PI_QWEN4_CONFIG=json.dumps(settings), PI_QWEN4_API_KEY=token)
+    os.execve(pi, [pi, "-e", str(ROOT / "qwen4-provider.ts"), "--provider", settings["provider"],
+                   "--model", local.MODEL, "--thinking", args.effort, *pi_args], env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as error:
+        sys.exit(f"pi-qwen4-remote: {error}")

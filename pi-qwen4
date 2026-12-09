@@ -25,7 +25,7 @@ STATE = ROOT / ".state" / "qwen4"
 SOCKET = STATE / "clients.sock"
 LOCK = STATE / "lifecycle.lock"
 SPLASH_HOME = Path(os.environ.get("PI_QWEN4_SPLASH_DIR", Path.home() / ".local/share/pi-qwen4-splash")).expanduser().resolve()
-ISOLATED_PI = Path.home() / ".local/share/pi-qwen4/pi/bin/pi"
+ISOLATED_PI = Path(os.environ.get("PI_QWEN4_PI", Path.home() / ".local/share/pi-qwen4/pi/bin/pi")).expanduser()
 MODEL = "qwen4:35b-a3b-nvfp4"
 SPLASH_MODEL = "local/qwen4"
 PROVIDER = "qwen4-local"
@@ -70,6 +70,19 @@ def stop_server(server):
 
 
 @contextmanager
+def inference_lease():
+    """Local and LAN modes must not load two engines into the same GPU."""
+    path = ROOT / ".state" / "inference.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("An inference server is already running from this checkout; use pi-qwen4-remote for the LAN server or close existing sessions first") from None
+        yield
+
+
+@contextmanager
 def ollama_server():
     log_path = STATE / "ollama.log"
     with tempfile.TemporaryDirectory(prefix="models-", dir=STATE) as temporary:
@@ -94,8 +107,8 @@ def ollama_server():
                 stop_server(server)
 
 
-def splash_command(context):
-    memory = os.environ.get("PI_QWEN4_SPLASH_MEMORY", "34G").upper()
+def splash_command(context, memory=None):
+    memory = (memory or os.environ.get("PI_QWEN4_SPLASH_MEMORY", "34G")).upper()
     if not re.fullmatch(r"[1-9][0-9]*[MG]", memory):
         raise RuntimeError("PI_QWEN4_SPLASH_MEMORY must be a positive size in M or G (for example, 34G)")
     package = SPLASH_HOME / "splash-1.7.7-arm64-macos26"
@@ -113,12 +126,12 @@ def splash_command(context):
 
 
 @contextmanager
-def splash_server(context):
+def splash_server(context, memory=None):
     log_path = STATE / "splash.log"
     with socket.socket(socket.AF_INET) as available:
         available.bind(("127.0.0.1", 0))
         port = available.getsockname()[1]
-    command = [*splash_command(context), "--port", str(port)]
+    command = [*splash_command(context, memory), "--port", str(port)]
     env = dict(os.environ, SPLASH_DATA_DIR=str(SPLASH_HOME / "data"))
     with log_path.open("ab") as log, log_path.open("rb") as reader:
         reader.seek(0, os.SEEK_END)
@@ -191,7 +204,7 @@ def supervise(backend, context):
 
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGHUP, terminate)
-    with socket.socket(socket.AF_UNIX) as listener:
+    with inference_lease(), socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(SOCKET))
         listener.listen()
         listener.setblocking(False)

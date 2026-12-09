@@ -49,11 +49,11 @@ The directory name `ollama-qwen4-splash` is also used by transferred installatio
 ```sh
 hf download RadixArk/Qwen4-35B-A3B-NVFP4 \
   --revision b5e5f103d0413640b83981af5b9cb932fd0e6d53 \
-  --include '*.safetensors' '*.json' 'tokenizer-compat/*' \
+  --include '*.safetensors' --include '*.json' --include 'tokenizer-compat/*' \
   --local-dir "$SPLASH_HOME/ollama-qwen4-splash"
 hf download RadixArk/Qwen4-35B-A3B-Dflash2 \
   --revision 162f0a55c9d0649a91eaf7d4514df15f6c5c95c8 \
-  --include config.json model.safetensors \
+  --include config.json --include model.safetensors \
   --local-dir "$SPLASH_HOME/qwen4-draft"
 ```
 
