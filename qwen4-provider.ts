@@ -38,7 +38,8 @@ export default function (pi: ExtensionAPI) {
       apiKey: {
         name: "Local inference",
         async resolve() {
-          return { auth: { apiKey: "local" }, source: settings.backend };
+          const apiKey = settings.backend === "splash" ? process.env.SPLASH_API_KEY : undefined;
+          return { auth: { apiKey: apiKey || "local" }, source: settings.backend };
         },
       },
     },

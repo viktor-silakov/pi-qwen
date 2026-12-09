@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
+from http.client import HTTPException
+from ipaddress import IPv4Address
 import json
 import math
 import os
@@ -17,7 +19,8 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError
-from urllib.request import Request, build_opener, ProxyHandler
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, ProxyHandler
 
 
 ROOT = Path(__file__).resolve().parent
@@ -34,13 +37,21 @@ SAMPLING_OPTIONS = ("temperature", "top_p", "top_k", "seed", "repeat_penalty")
 DEFAULT_OUTPUT_CEILING = 16 * 1024
 MAX_CONTEXT = 1024 * 1024
 SPLASH_CONTEXT = MAX_CONTEXT
-HTTP = build_opener(ProxyHandler({}))
+
+class RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
 
 
-def call(endpoint, path, payload=None):
+HTTP = build_opener(ProxyHandler({}), RejectRedirects())
+
+
+def call(endpoint, path, payload=None, *, api_key=None, timeout=30):
     body = json.dumps(payload).encode() if payload is not None else None
     request = Request(endpoint + path, body, {"Content-Type": "application/json"})
-    with HTTP.open(request, timeout=30) as response:
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    with HTTP.open(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -94,7 +105,7 @@ def ollama_server():
                 stop_server(server)
 
 
-def splash_command(context):
+def splash_command(context, host="127.0.0.1"):
     memory = os.environ.get("PI_QWEN4_SPLASH_MEMORY", "34G").upper()
     if not re.fullmatch(r"[1-9][0-9]*[MG]", memory):
         raise RuntimeError("PI_QWEN4_SPLASH_MEMORY must be a positive size in M or G (for example, 34G)")
@@ -108,7 +119,7 @@ def splash_command(context):
             raise RuntimeError(f"Missing Splash component: {path}")
     return [str(runtime), str(launcher), "serve", "--model", SPLASH_MODEL,
             "--model-dir", str(target), "--draft-model", str(draft), "--language-only",
-            "--max-context", str(context), "--max-memory", memory, "--host", "127.0.0.1",
+            "--max-context", str(context), "--max-memory", memory, "--host", host,
             "--offline", "--allow-idle-sleep"]
 
 
@@ -199,7 +210,7 @@ def supervise(backend, context):
         with context_manager as (endpoint, server):
             info = {"endpoint": endpoint, "backend": backend}
             if backend == "splash":
-                info["context"] = call(endpoint, "/status")["maximum_context_tokens"]
+                info["context"] = call(endpoint, "/status", api_key=os.environ.get("SPLASH_API_KEY"))["maximum_context_tokens"]
             serve_clients(listener, json.dumps(info).encode() + b"\n", server)
 
 
@@ -283,11 +294,42 @@ def tokens(value):
     return int(match[1]) * {None: 1, "k": 1024, "m": 1024**2}[match[2]]
 
 
+def remote_splash(url):
+    address = urlsplit(url)
+    if (address.scheme not in ("http", "https") or not address.hostname
+            or address.username is not None or address.path not in ("", "/")
+            or address.query or address.fragment or address.port == 0):
+        raise ValueError("--remote requires an HTTP(S) server URL such as http://192.0.2.50:8000")
+    endpoint = address._replace(path="").geturl()
+    try:
+        status = call(endpoint, "/status", api_key=os.environ.get("SPLASH_API_KEY"), timeout=5)
+    except HTTPError as error:
+        if error.code == 401:
+            raise RuntimeError("remote Splash authentication failed; set SPLASH_API_KEY to the server's key") from None
+        raise RuntimeError(f"remote Splash /status returned HTTP {error.code} at {endpoint}") from None
+    except (OSError, HTTPException):
+        raise RuntimeError(f"cannot reach remote Splash at {endpoint}; check the address and that the server is running") from None
+    if not isinstance(status, dict):
+        raise RuntimeError("remote /status did not return a Splash status object")
+    capacity = status.get("maximum_context_tokens")
+    if type(capacity) is not int or capacity < 2048 or not status.get("ready"):
+        raise RuntimeError("remote Splash is not ready or did not report a valid context window")
+    instance = status.get("instance")
+    if not isinstance(instance, dict) or instance.get("model") != SPLASH_MODEL:
+        raise RuntimeError(f"remote Splash must serve {SPLASH_MODEL}; start it with pi-qwen4 --server-only")
+    return {"backend": "splash", "endpoint": endpoint, "context": capacity}
+
+
 def launch():
-    parser = argparse.ArgumentParser(description="Run Pi with local Qwen4 and a shared, session-scoped server.",
+    parser = argparse.ArgumentParser(description="Run Pi with Qwen4 locally or connect to a shared Splash server.",
                                      epilog="Pass Pi options and prompts after -- (for example, -- -p 'Hello').",
                                      allow_abbrev=False)
     parser.add_argument("--backend", choices=("splash", "ollama"), default="splash", help="inference engine (default: Splash)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--server-only", action="store_true", help="run Splash in the foreground without Pi")
+    mode.add_argument("--remote", metavar="URL", help="connect to an existing Splash server without starting one")
+    parser.add_argument("--host", type=IPv4Address, help="IPv4 address for --server-only (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, help="port for --server-only (default: 8000)")
     parser.add_argument("--context", "-C", type=tokens, help="context window (default: 1m with Splash, 8k with Ollama)")
     parser.add_argument("--effort", "--thinking", choices=EFFORTS, default="low", help="thinking effort (default: low)")
     parser.add_argument("--system-agents", action="store_true", help="load instructions and skills from ~/.agents")
@@ -301,6 +343,12 @@ def launch():
     separator = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:separator])
     pi_args = argv[separator + 1:]
+    if (args.remote or args.server_only) and args.backend != "splash":
+        parser.error("--remote and --server-only require the Splash backend")
+    if not args.server_only and (args.host is not None or args.port is not None):
+        parser.error("--host and --port require --server-only")
+    if args.server_only and pi_args:
+        parser.error("--server-only does not take Pi arguments")
     if args.system_agents:
         agents_dir = Path.home() / ".agents"
         instructions = agents_dir / "AGENTS.md"
@@ -310,9 +358,12 @@ def launch():
         if not skills.is_dir() or not os.access(skills, os.R_OK | os.X_OK):
             parser.error(f"--system-agents requires a readable directory at {skills}")
         pi_args = ["--append-system-prompt", str(instructions), "--skill", str(skills), *pi_args]
+    remote = remote_splash(args.remote) if args.remote else None
     context = args.context
     if context is None:
         context = SPLASH_CONTEXT if args.backend == "splash" else 8192
+        if remote:
+            context = min(remote["context"], MAX_CONTEXT)
         if args.backend == "splash" and "PI_QWEN4_CONTEXT" in os.environ:
             try:
                 context = tokens(os.environ["PI_QWEN4_CONTEXT"])
@@ -320,6 +371,15 @@ def launch():
                 parser.error(f"PI_QWEN4_CONTEXT: {error}")
     if not 2048 <= context <= MAX_CONTEXT:
         parser.error("context must be between 2048 and 1048576 tokens")
+    if args.server_only:
+        host = args.host or IPv4Address("127.0.0.1")
+        port = 8000 if args.port is None else args.port
+        if not 1 <= port <= 65535:
+            parser.error("--port must be between 1 and 65535")
+        if not host.is_loopback and not os.environ.get("SPLASH_API_KEY", "").strip():
+            parser.error("set SPLASH_API_KEY before binding Splash to a non-loopback address")
+        command = [*splash_command(context, str(host)), "--port", str(port), "--no-webui"]
+        os.execve(command[0], command, dict(os.environ, SPLASH_DATA_DIR=str(SPLASH_HOME / "data")))
     maximum = args.max_tokens or min(DEFAULT_OUTPUT_CEILING, context // 2)
     if maximum >= context:
         parser.error("--max-tokens must be less than --context")
@@ -332,7 +392,8 @@ def launch():
             parser.error(f"invalid --{name.replace('_', '-')}: {value}")
         parameters[name] = value
     if args.backend == "splash":
-        splash_command(context)
+        if remote is None:
+            splash_command(context)
         if args.temperature is not None and args.temperature > 2:
             parser.error("Splash requires --temperature between 0 and 2")
         for name in ("top_p", "repeat_penalty"):
@@ -345,20 +406,26 @@ def launch():
         parser.error("ollama was not found on PATH")
 
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with acquire_client(args.backend, context) as socket_lease:
-        socket_lease.settimeout(160)
-        with socket_lease.makefile("rb") as message:
-            info = message.readline()
-        if not info:
-            raise RuntimeError(f"The server closed before it was ready. See {STATE / (args.backend + '.log')}")
-        server = json.loads(info)
+    lease = nullcontext() if remote else acquire_client(args.backend, context)
+    with lease as socket_lease:
+        server = remote
+        if socket_lease is not None:
+            socket_lease.settimeout(160)
+            with socket_lease.makefile("rb") as message:
+                info = message.readline()
+            if not info:
+                raise RuntimeError(f"The server closed before it was ready. See {STATE / (args.backend + '.log')}")
+            server = json.loads(info)
+            # Keep the lease open across exec so the kernel releases it even if Pi is killed.
+            socket_lease.set_inheritable(True)
         if server["backend"] != args.backend:
             raise RuntimeError(f"Close the existing {server['backend']} Pi sessions before starting {args.backend}")
         endpoint = server["endpoint"]
         if args.backend == "splash":
             cap = server["context"]
             if context > cap:
-                raise RuntimeError(f"Splash is serving {cap:,} tokens. Close existing Pi sessions before requesting {context:,}")
+                hint = "Choose a smaller --context or restart the remote server." if remote else "Close existing Pi sessions before requesting a larger window."
+                raise RuntimeError(f"Splash is serving {cap:,} tokens, but {context:,} were requested. {hint}")
             variant = SPLASH_MODEL
             if "repeat_penalty" in parameters:
                 parameters["repetition_penalty"] = parameters.pop("repeat_penalty")
@@ -369,8 +436,6 @@ def launch():
                                    context=context, maxTokens=maximum, backend=args.backend, sampling=parameters))
         env = dict(os.environ, PI_CODING_AGENT_DIR=str(pi_profile()), PI_OFFLINE="1", PI_TELEMETRY="0",
                    PI_QWEN4_CONFIG=settings)
-        # Keep the lease open across exec so the kernel releases it even if Pi is killed.
-        socket_lease.set_inheritable(True)
         os.execve(pi, [pi, "-e", str(ROOT / "qwen4-provider.ts"), "--provider", PROVIDER,
                        "--model", MODEL, "--thinking", args.effort, *pi_args], env)
 

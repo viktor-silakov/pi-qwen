@@ -50,4 +50,10 @@ Pass native Pi options after `--`. Use `pi-qwen4 --help` for all wrapper flags.
 `~/.agents/skills/` on the target Mac. Pi also loads project instructions and
 discovers shared skills automatically with its standard discovery.
 
+## Use a separate inference Mac
+
+Run Splash alone on the Mac with the model. Run Pi and the launcher on the
+client. The client keeps its project, tools and sessions locally and sends
+inference requests to Splash. See the [LAN setup guide](docs/lan.md).
+
 For setup and maintenance tasks, see [AGENTS.md](AGENTS.md).
