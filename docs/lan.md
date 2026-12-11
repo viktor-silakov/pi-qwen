@@ -211,6 +211,32 @@ invalid environment value. Context/memory still respect server limits and may
 restart Splash. `/qwen` changes options for the current session without
 modifying these environment variables.
 
+### Connect through a vsterm tunnel
+
+When the client cannot reach the server over the LAN (another network, or a
+corporate VPN that blocks local addresses), run it through a
+[vsterm](https://github.com/viktor-silakov/vsterm) tunnel to the server Mac:
+
+```sh
+pi-qwen4-remote --vsterm gpu-mac --system-agents
+# or as a default in ~/.zshrc
+export PI_QWEN4_VSTERM=gpu-mac
+```
+
+The client starts `vsterm forward gpu-mac <free port>:127.0.0.1:8787`, sends status,
+configuration and inference to `http://127.0.0.1:<free port>`, runs Pi as its
+child and stops the forward when Pi exits. In this mode `--server` (or
+`PI_QWEN4_SERVER`) is the server address **as seen from the tunnel machine**;
+it defaults to `http://127.0.0.1:8787`, which suits a gateway on the tunnel's
+own Mac. Only plain `http` is accepted: the tunnel already encrypts the link.
+`--no-vsterm` connects directly even when `PI_QWEN4_VSTERM` is set.
+
+Requirements: `vsterm` on the client's `PATH`, signed in once with
+`vsterm login` in a terminal. If the server is stopped, the client reports
+`nothing answers at gpu-mac:127.0.0.1:8787`. A forward carries about 0.4 MiB/s per
+connection through the relay, so a request with a very long context takes a few
+extra seconds to upload; streamed replies are not slowed noticeably.
+
 ## Change settings inside Pi
 
 The remote extension adds one command:

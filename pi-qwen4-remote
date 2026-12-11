@@ -4,8 +4,13 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import signal
+import socket
+import subprocess
 import sys
+import time
 from urllib.parse import urlsplit
 
 from qwen4_common import ROOT, local, request_json, validate_capacity, validate_sampling
@@ -39,7 +44,82 @@ def environment_defaults(args, parser):
         if value not in ("", "0", "1", "false", "true", "no", "yes", "off", "on"):
             parser.error("PI_QWEN4_SYSTEM_AGENTS must be 1/0, true/false, yes/no, or on/off")
         args.system_agents = value in ("1", "true", "yes", "on")
+    if args.vsterm is None:
+        args.vsterm = os.environ.get("PI_QWEN4_VSTERM", "").strip()
+    if args.vsterm and not re.fullmatch(r"[A-Za-z0-9._-]+", args.vsterm):
+        parser.error("--vsterm/PI_QWEN4_VSTERM must be a vsterm tunnel name")
     validate_capacity(args.context if args.context is not None else 2048, args.memory or "1G")
+
+
+def free_local_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class VstermForward:
+    """Carry a local port to the server through `vsterm forward` for one client run."""
+
+    READY = "Press Ctrl+C"
+
+    def __init__(self, tunnel, endpoint, timeout=90):
+        vsterm = shutil.which("vsterm")
+        if not vsterm:
+            raise RuntimeError("--vsterm needs the vsterm client on PATH")
+        url = urlsplit(endpoint)
+        host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+        self.target = f"{tunnel}:{url.hostname}:{url.port or 80}"
+        port = free_local_port()
+        self.endpoint = f"http://127.0.0.1:{port}"
+        local.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.log = local.STATE / f"vsterm-forward-{os.getpid()}.log"
+        with open(self.log, "w") as output:
+            # A session of its own: Ctrl+C in Pi must not reach the tunnel.
+            self.process = subprocess.Popen([vsterm, "forward", tunnel, f"{port}:{host}:{url.port or 80}"],
+                                            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                            start_new_session=True)
+        deadline = time.monotonic() + timeout
+        while self.READY not in self.output():
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                reason = self.output().strip().splitlines()[-1:] or ["no output"]
+                self.close()
+                raise RuntimeError(f"vsterm forward to {self.target} failed: {reason[0]}")
+            time.sleep(0.1)
+
+    def output(self):
+        return self.log.read_text(errors="replace") if self.log.is_file() else ""
+
+    def explain(self, error):
+        if "Unable to open TCP destination" in self.output():
+            return RuntimeError(f"nothing answers at {self.target} (is pi-qwen4-server running there?)")
+        return error
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.log.unlink(missing_ok=True)
+
+
+def run_child(argv, env):
+    """Run Pi as a child so the tunnel outlives it; Pi owns the terminal and its keys."""
+    child = None
+
+    def relay(signum, frame):
+        if child and child.poll() is None:
+            child.send_signal(signum)
+
+    for name in ("SIGINT", "SIGQUIT"):
+        signal.signal(getattr(signal, name), lambda signum, frame: None)
+    for name in ("SIGTERM", "SIGHUP"):
+        signal.signal(getattr(signal, name), relay)
+    child = subprocess.Popen(argv, env=env)
+    code = child.wait()
+    return 128 - code if code < 0 else code
 
 
 def main():
@@ -64,6 +144,11 @@ def main():
     parser.add_argument("--repeat-penalty", type=float, help="PI_QWEN4_REPEAT_PENALTY")
     parser.add_argument("--system-agents", action=argparse.BooleanOptionalAction,
                         help="load this client's ~/.agents rules and skills; PI_QWEN4_SYSTEM_AGENTS=1 enables by default")
+    parser.add_argument("--vsterm", metavar="TUNNEL",
+                        help="reach the server through `vsterm forward` to this tunnel (PI_QWEN4_VSTERM); "
+                             "--server is then its address on the tunnel machine, default http://127.0.0.1:8787")
+    parser.add_argument("--no-vsterm", dest="vsterm", action="store_const", const="",
+                        help="connect directly even when PI_QWEN4_VSTERM is set")
     parser.add_argument("--status", action="store_true", help="print server status and exit")
     parser.add_argument("--configure-only", action="store_true", help="apply context/memory, print status, and exit")
     argv = sys.argv[1:]
@@ -71,10 +156,13 @@ def main():
     args = parser.parse_args(argv[:separator])
     environment_defaults(args, parser)
     pi_args = argv[separator + 1:]
-    endpoint = (args.server or "").rstrip("/")
+    default_server = "http://127.0.0.1:8787" if args.vsterm else ""
+    endpoint = (args.server or default_server).rstrip("/")
     url = urlsplit(endpoint)
     if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment or url.path:
         parser.error("--server must be an http(s) URL with host and optional port, without a path or credentials")
+    if args.vsterm and url.scheme != "http":
+        parser.error("--vsterm carries plain http only; the tunnel already encrypts the connection")
     token = os.environ.get("PI_QWEN4_API_KEY")
     if not token:
         if not args.token_file.is_file():
@@ -86,6 +174,17 @@ def main():
     if "repeat_penalty" in sampling:
         sampling["repetition_penalty"] = sampling.pop("repeat_penalty")
     validate_sampling(sampling)
+    forward = VstermForward(args.vsterm, endpoint) if args.vsterm else None
+    try:
+        return connect(args, parser, forward.endpoint if forward else endpoint, token, sampling, pi_args, forward)
+    except OSError as error:
+        raise forward.explain(error) if forward else error
+    finally:
+        if forward:
+            forward.close()
+
+
+def connect(args, parser, endpoint, token, sampling, pi_args, forward):
     state = request_json(endpoint, "/status", token)
     if args.status:
         print(json.dumps(state, indent=2))
@@ -115,12 +214,15 @@ def main():
                     backend="splash", sampling=sampling, remote=True, memory=memory)
     env = dict(os.environ, PI_CODING_AGENT_DIR=str(local.pi_profile()), PI_OFFLINE="1", PI_TELEMETRY="0",
                PI_QWEN4_CONFIG=json.dumps(settings), PI_QWEN4_API_KEY=token)
-    os.execve(pi, [pi, "-e", str(ROOT / "qwen4-provider.ts"), "--provider", settings["provider"],
-                   "--model", local.MODEL, "--thinking", args.effort, *pi_args], env)
+    argv = [pi, "-e", str(ROOT / "qwen4-provider.ts"), "--provider", settings["provider"],
+            "--model", local.MODEL, "--thinking", args.effort, *pi_args]
+    if forward:
+        return run_child(argv, env)
+    os.execve(pi, argv, env)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (OSError, RuntimeError, ValueError) as error:
         sys.exit(f"pi-qwen4-remote: {error}")

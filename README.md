@@ -85,6 +85,9 @@ export PI_QWEN4_MAX_TOKENS=8k
 export PI_QWEN4_TEMPERATURE=0.3
 ```
 
+Without a LAN route to the server, `--vsterm <tunnel>` (or
+`PI_QWEN4_VSTERM`) reaches it through a vsterm tunnel; see the LAN guide.
+
 Explicit flags override these defaults. See the LAN guide for memory, sampling
 and global-instruction environment settings. In a running remote Pi session:
 

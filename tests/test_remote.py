@@ -92,3 +92,89 @@ class RemoteEnvironmentTests(unittest.TestCase):
             with self.subTest(name=name, value=value):
                 with self.assertRaises((SystemExit, ValueError)):
                     self.run_client({"PI_QWEN4_" + name: value}, network_allowed=False)
+
+
+class RemoteVstermTests(unittest.TestCase):
+    """--vsterm opens a vsterm forward, points the client at it and closes it after Pi."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.pi = self.root / "pi"
+        self.pi.write_text('#!/bin/sh\nprintf %s "$PI_QWEN4_CONFIG" > "$PI_TEST_OUT"\nexit 3\n')
+        self.pi.chmod(0o755)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def fake_vsterm(self, body):
+        script = self.bin / "vsterm"
+        script.write_text("#!/bin/sh\n" + body)
+        script.chmod(0o755)
+
+    def run_client(self, flags, values=None, state=None, error=None):
+        env = dict(PATH=f"{self.bin}:/usr/bin:/bin", PI_QWEN4_API_KEY="remote-env-test-token",
+                   PI_TEST_OUT=str(self.root / "pi-config"), PI_TEST_ROOT=str(self.root))
+        env.update(values or {})
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(sys, "argv", ["pi-qwen4-remote", *flags]), \
+                patch.object(remote.Path, "home", return_value=self.root), \
+                patch.object(remote.local, "ISOLATED_PI", self.pi), \
+                patch.object(remote.local, "STATE", self.root / "state"), \
+                patch.object(remote.local, "pi_profile", return_value=self.root / "profile"), \
+                patch.object(remote.signal, "signal"), \
+                patch.object(remote, "request_json", return_value=state or dict(context=262144, memory="26G"),
+                             side_effect=error) as request:
+            return remote.main(), request.call_args_list
+
+    def forward_pid(self):
+        return int((self.root / "forward.pid").read_text())
+
+    def test_pi_runs_through_the_forward_and_the_forward_closes_after_it(self):
+        self.fake_vsterm('echo "$@" > "$PI_TEST_ROOT/forward.args"\necho $$ > "$PI_TEST_ROOT/forward.pid"\n'
+                         'echo "Press Ctrl+C to stop." >&2\nexec sleep 60\n')
+        code, requests = self.run_client(["--vsterm", "gpu-mac"])
+        self.assertEqual(code, 3)
+        args = (self.root / "forward.args").read_text().split()
+        self.assertEqual(args[:2], ["forward", "gpu-mac"])
+        port, host, remote_port = args[2].split(":")
+        self.assertEqual((host, remote_port), ("127.0.0.1", "8787"))
+        endpoint = f"http://127.0.0.1:{port}"
+        self.assertTrue(all(call.args[0] == endpoint for call in requests))
+        self.assertEqual(json.loads((self.root / "pi-config").read_text())["endpoint"], endpoint)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.forward_pid(), 0)
+        self.assertEqual(list((self.root / "state").glob("vsterm-forward-*.log")), [])
+
+    def test_environment_tunnel_and_server_address_on_the_tunnel_machine(self):
+        self.fake_vsterm('echo "$@" > "$PI_TEST_ROOT/forward.args"\necho "Press Ctrl+C to stop." >&2\nexec sleep 60\n')
+        self.run_client(["--status"], {"PI_QWEN4_VSTERM": "devbox", "PI_QWEN4_SERVER": "http://198.51.100.5:9000"})
+        args = (self.root / "forward.args").read_text().split()
+        self.assertEqual(args[1], "devbox")
+        self.assertTrue(args[2].endswith(":198.51.100.5:9000"))
+
+    def test_no_vsterm_overrides_the_environment(self):
+        self.fake_vsterm("exit 9\n")
+        _, requests = self.run_client(["--no-vsterm", "--status"],
+                                      {"PI_QWEN4_VSTERM": "gpu-mac", "PI_QWEN4_SERVER": "http://192.0.2.5:8787"})
+        self.assertEqual(requests[0].args[0], "http://192.0.2.5:8787")
+
+    def test_failed_forward_reports_vsterm_error_before_any_request(self):
+        self.fake_vsterm('echo "Error: Not signed in. Run vsterm login first" >&2\nexit 1\n')
+        with self.assertRaisesRegex(RuntimeError, "Not signed in"):
+            self.run_client(["--vsterm", "gpu-mac", "--status"], error=AssertionError("Unexpected network request"))
+
+    def test_stopped_server_is_named_and_forward_closed(self):
+        self.fake_vsterm('echo $$ > "$PI_TEST_ROOT/forward.pid"\necho "Press Ctrl+C to stop." >&2\n'
+                         'echo "! localhost:1 -> gpu-mac:127.0.0.1:8787: Unable to open TCP destination" >&2\nexec sleep 60\n')
+        with self.assertRaisesRegex(RuntimeError, "nothing answers at gpu-mac:127.0.0.1:8787"):
+            self.run_client(["--vsterm", "gpu-mac", "--status"], error=ConnectionResetError(54, "reset"))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.forward_pid(), 0)
+
+    def test_invalid_tunnel_and_https_fail_early(self):
+        for flags in (["--vsterm", "gpu-mac;rm"], ["--vsterm", "gpu-mac", "--server", "https://127.0.0.1:8787"]):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit):
+                self.run_client([*flags, "--status"], error=AssertionError("Unexpected network request"))
