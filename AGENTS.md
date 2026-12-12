@@ -13,3 +13,30 @@
 - `pi-qwen4` owns the server lifecycle and `qwen4-provider.ts` adapts the local
   API to Pi. Check CLI help after changing options and test the normal wrapper
   entry point after changing startup or provider behavior.
+
+## Sensitive data (strict)
+
+The repository is public. Never commit host or machine names, vsterm tunnel
+names, user names, real IP addresses, personal paths, e-mail addresses, tokens
+or keys: not in files, file names, commit messages, or author and committer
+data. This applies to code, tests, docs and examples alike.
+
+- Use placeholders: hosts `inference-mac`, `gpu-mac`, `devbox`; user
+  `user`; e-mail `user@example.com`; IPv4 only `127.0.0.1`, `0.0.0.0` and
+  the RFC 5737 example ranges `192.0.2.0/24`, `198.51.100.0/24`,
+  `203.0.113.0/24`; paths through `~` or `$HOME`, never `/Users/<name>`.
+- Commit with the GitHub noreply address
+  (`git config user.email <id>+<login>@users.noreply.github.com`).
+- Enable the hooks in every clone: `git config core.hooksPath .githooks`.
+  `pre-commit` and `commit-msg` replace what has a safe placeholder (IP
+  addresses, home paths, e-mails, denylist entries with a replacement), re-stage
+  the file and block what is left; `pre-push` blocks pushed commits that still
+  contain anything. CI runs `scripts/check-sensitive --all` and `--history`
+  on every push and pull request. Never skip them with `--no-verify`.
+- Names no pattern can know (your machines, tunnels, accounts) go in an
+  untracked denylist, `~/.config/git/sensitive-words` or
+  `.git/info/sensitive-words`: one Python regex per line, optionally
+  `regex ==> replacement`. Never commit a denylist.
+- If something reached a pushed commit, rewrite every affected commit
+  (`git filter-repo --replace-text`) and force-push only with the owner's
+  consent; old commits stay reachable on GitHub until its support purges them.

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Sensitive data check (AGENTS.md, "Sensitive data"); enable with: git config core.hooksPath .githooks
+exec python3 "$(git rev-parse --show-toplevel)/scripts/check-sensitive" --staged --fix

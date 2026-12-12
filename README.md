@@ -102,3 +102,16 @@ a bearer token, and keeps running after clients exit. After five minutes idle,
 it unloads Splash to release resources; the next request wakes it automatically.
 Set `--idle-timeout 10m` to change the delay, or `--idle-timeout 0` to disable it. See the
 [LAN setup guide](docs/lan.md) for installation, token transfer and API examples.
+
+## Contributing
+
+This repository is public, so commits must not contain host, tunnel or user
+names, real IP addresses, personal paths, e-mail addresses or tokens. Enable
+the check once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+The hooks replace what they can and block the rest; CI runs the same check.
+See "Sensitive data" in [AGENTS.md](AGENTS.md).

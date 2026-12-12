@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Keep host names, user names, real IP addresses, personal paths, e-mails and tokens out of Git.
+
+  --staged [--fix]       pre-commit: added lines and new file names in the index
+  --message FILE [--fix] commit-msg: the commit message
+  --push                 pre-push: the commits being pushed (refs on stdin)
+  --all                  every tracked file in the working tree
+  --history              every commit: contents, file names, messages, author and committer
+
+--fix replaces what has a safe placeholder and re-stages the file; what remains fails.
+Names no pattern can know go in an untracked denylist, one Python regex per line,
+optionally "regex ==> replacement": ~/.config/git/sensitive-words or .git/info/sensitive-words.
+"""
+import argparse
+import ipaddress
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ALLOWED_NETS = [ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "0.0.0.0/32", "255.255.255.255/32",
+    "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]  # loopback, any, RFC 5737 examples
+IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)")
+HOME = re.compile(r"(?:/Users|/home)/(?!(?:Shared|user|username|example|runner)\b)[A-Za-z0-9._-]+")
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
+EMAIL_OK = re.compile(r"(?:@users\.noreply\.github\.com|^noreply@github\.com|^git@github\.com"
+                      r"|@(?:[\w-]+\.)*example(?:\.(?:com|org|net))?|\.(?:test|invalid))$", re.I)
+HOSTNAME = re.compile(r"(?:(?<=//)|(?<=@))[A-Za-z0-9][A-Za-z0-9-]*\.(?:local|lan|internal|home\.arpa)\b"
+                      r"|\b[A-Za-z0-9][A-Za-z0-9-]*\.(?:local|lan|internal)(?=:\d)")
+SECRET = re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{20,}|\bsk-[A-Za-z0-9_-]{20,}"
+                    r"|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
+ZERO = "0" * 40
+
+
+def git(*args, check=True):
+    return subprocess.run(["git", *args], check=check, capture_output=True, text=True,
+                          errors="replace").stdout
+
+
+def denylist():
+    """(regex, replacement or None) from the untracked denylist files."""
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    files = [config / "git" / "sensitive-words"]
+    common = git("rev-parse", "--git-common-dir", check=False).strip()
+    if common:
+        files.append(Path(common) / "info" / "sensitive-words")
+    rules = []
+    for path in files:
+        if not path.is_file():
+            continue
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            pattern, _, replacement = (part.strip() for part in line.partition("==>"))
+            try:
+                rules.append((re.compile(pattern), replacement if "==>" in line else None))
+            except re.error as error:
+                sys.exit(f"{path}:{number}: bad regex: {error}")
+    return rules
+
+
+def ip_fix(match):
+    address = ipaddress.IPv4Address(match.group())
+    return f"192.0.2.{max(1, int(address) & 0xFF)}"
+
+
+def findings(text, rules):
+    """(kind, value, replacement or None) for every sensitive value in one line."""
+    found = []
+    for match in IPV4.finditer(text):
+        try:
+            address = ipaddress.IPv4Address(match.group())
+        except ValueError:
+            continue
+        if not any(address in net for net in ALLOWED_NETS):
+            found.append(("IP address", match.group(), ip_fix(match)))
+    found += [("personal path", m.group(), "~") for m in HOME.finditer(text)]
+    found += [("e-mail", m.group(), "user@example.com") for m in EMAIL.finditer(text)
+              if not EMAIL_OK.search(m.group())]
+    found += [("host name", m.group(), None) for m in HOSTNAME.finditer(text)]
+    found += [("token or key", m.group(), None) for m in SECRET.finditer(text)]
+    found += [("denylisted name", m.group(), replacement)
+              for pattern, replacement in rules for m in pattern.finditer(text)]
+    return found
+
+
+def fix(text, rules):
+    for pattern, replacement in rules:
+        if replacement is not None:
+            text = pattern.sub(lambda _m, r=replacement: r, text)
+    text = IPV4.sub(lambda m: ip_fix(m) if findings(m.group(), []) else m.group(), text)
+    text = HOME.sub("~", text)
+    return EMAIL.sub(lambda m: m.group() if EMAIL_OK.search(m.group()) else "user@example.com", text)
+
+
+def added_lines(diff):
+    """(path, line number, text) for the added lines of a unified diff with -U0."""
+    path, number = None, 0
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = None if line == "+++ /dev/null" else line[6:]
+        elif line.startswith("@@"):
+            number = int(re.match(r"@@ -\S+ \+(\d+)", line).group(1))
+        elif line.startswith("+") and path is not None:
+            yield path, number, line[1:]
+            number += 1
+
+
+def report(where, text, rules, problems):
+    for kind, value, _ in findings(text, rules):
+        problems.append(f"{where}: {kind}: {value}")
+
+
+def scan_commit(commit, rules, problems):
+    short = commit[:9]
+    parent = git("rev-list", "--parents", "-n1", commit).split()[1:2]
+    base = parent[0] if parent else git("hash-object", "-t", "tree", "/dev/null").strip()
+    diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR", base, commit)
+    for path, number, text in added_lines(diff):
+        report(f"{short} {path}:{number}", text, rules, problems)
+    for path in git("diff", "--name-only", "--diff-filter=AR", base, commit).splitlines():
+        report(f"{short} file name {path}", path, rules, problems)
+    message = git("log", "-1", "--format=%B", commit)
+    for number, text in enumerate(message.splitlines(), 1):
+        report(f"{short} message:{number}", text, rules, problems)
+    for role, fmt in (("author", "%an <%ae>"), ("committer", "%cn <%ce>")):
+        report(f"{short} {role}", git("log", "-1", f"--format={fmt}", commit).strip(), rules, problems)
+
+
+def staged(rules, apply_fix):
+    problems, fixable = [], set()
+    diff = git("diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR")
+    for path, number, text in added_lines(diff):
+        for kind, value, replacement in findings(text, rules):
+            if apply_fix and replacement is not None:
+                fixable.add(path)
+            else:
+                problems.append(f"{path}:{number}: {kind}: {value}")
+    for path in git("diff", "--cached", "--name-only", "--diff-filter=AR").splitlines():
+        report(f"file name {path}", path, rules, problems)
+    for path in sorted(fixable):
+        if git("diff", "--name-only", "--", path):
+            problems.append(f"{path}: has unstaged changes; stage or stash them and commit again")
+            continue
+        target = Path(git("rev-parse", "--show-toplevel").strip()) / path
+        before = target.read_text(errors="surrogateescape")
+        after = fix(before, rules)
+        if after != before:
+            target.write_text(after, errors="surrogateescape")
+            git("add", "--", path)
+            print(f"check-sensitive: replaced sensitive values in {path}", file=sys.stderr)
+    if fixable:  # whatever the fix could not reach still fails
+        diff = git("diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR", "--", *fixable)
+        for path, number, text in added_lines(diff):
+            report(f"{path}:{number}", text, rules, problems)
+    return problems
+
+
+def message(path, rules, apply_fix):
+    file = Path(path)
+    text = file.read_text()
+    if apply_fix:
+        lines = [line if line.startswith("#") else fix(line, rules) for line in text.split("\n")]
+        if "\n".join(lines) != text:
+            file.write_text("\n".join(lines))
+            print("check-sensitive: replaced sensitive values in the commit message", file=sys.stderr)
+            text = "\n".join(lines)
+    problems = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.startswith("#"):
+            report(f"message:{number}", line, rules, problems)
+    return problems
+
+
+def pushed(rules, refs):
+    problems, seen = [], set()
+    for line in refs:
+        parts = line.split()
+        if len(parts) != 4 or parts[1] == ZERO:
+            continue
+        local, remote = parts[1], parts[3]
+        known = remote != ZERO and subprocess.run(["git", "cat-file", "-e", f"{remote}^{{commit}}"],
+                                                  capture_output=True).returncode == 0
+        # A new branch, or a force-push over commits this clone lacks: check all not on a remote.
+        span = [f"{remote}..{local}"] if known else [local, "--not", "--remotes"]
+        for commit in git("rev-list", *span).split():
+            if commit not in seen:
+                seen.add(commit)
+                scan_commit(commit, rules, problems)
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--staged", action="store_true")
+    mode.add_argument("--message", metavar="FILE")
+    mode.add_argument("--push", action="store_true")
+    mode.add_argument("--all", action="store_true")
+    mode.add_argument("--history", action="store_true")
+    parser.add_argument("--fix", action="store_true")
+    args = parser.parse_args()
+    rules = denylist()
+    if args.staged:
+        problems = staged(rules, args.fix)
+    elif args.message:
+        problems = message(args.message, rules, args.fix)
+    elif args.push:
+        problems = pushed(rules, sys.stdin.read().splitlines())
+    elif args.all:
+        problems = []
+        root = Path(git("rev-parse", "--show-toplevel").strip())
+        for path in git("ls-files").splitlines():
+            report(f"file name {path}", path, rules, problems)
+            file = root / path
+            if file.is_file():
+                data = file.read_bytes()
+                if b"\0" not in data[:8192]:
+                    for number, text in enumerate(data.decode(errors="replace").splitlines(), 1):
+                        report(f"{path}:{number}", text, rules, problems)
+    else:
+        problems = []
+        for commit in git("rev-list", "--all").split():
+            scan_commit(commit, rules, problems)
+    if problems:
+        print("check-sensitive: sensitive data found (see AGENTS.md, \"Sensitive data\"):", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
