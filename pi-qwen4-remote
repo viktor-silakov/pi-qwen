@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 from qwen4_common import ROOT, local, request_json, validate_capacity, validate_sampling
 
+CLIENTS = ("pi", "agy")
+
 
 def environment_defaults(args, parser):
     options = {
@@ -35,6 +37,7 @@ def environment_defaults(args, parser):
                 setattr(args, option, convert(value))
             except (ValueError, argparse.ArgumentTypeError):
                 parser.error(f"{name}: invalid value {value!r}")
+    args.explicit_effort = args.effort is not None or bool(os.environ.get("PI_QWEN4_EFFORT", "").strip())
     if args.effort is None:
         args.effort = "low"
     if args.effort not in local.EFFORTS:
@@ -44,6 +47,10 @@ def environment_defaults(args, parser):
         if value not in ("", "0", "1", "false", "true", "no", "yes", "off", "on"):
             parser.error("PI_QWEN4_SYSTEM_AGENTS must be 1/0, true/false, yes/no, or on/off")
         args.system_agents = value in ("1", "true", "yes", "on")
+    if args.client is None:
+        args.client = os.environ.get("PI_QWEN4_CLIENT", "").strip().lower() or "pi"
+    if args.client not in CLIENTS:
+        parser.error("--client/PI_QWEN4_CLIENT must be one of: " + ", ".join(CLIENTS))
     if args.vsterm is None:
         args.vsterm = os.environ.get("PI_QWEN4_VSTERM", "").strip()
     if args.vsterm and not re.fullmatch(r"[A-Za-z0-9._-]+", args.vsterm):
@@ -122,12 +129,29 @@ def run_child(argv, env):
     return 128 - code if code < 0 else code
 
 
+def run_agy(agy, endpoint, token, control, maximum, sampling, effort, agy_args):
+    """Run agy on the Gemini API of a local adapter that forwards to the server."""
+    from qwen4_gemini import GeminiAdapter
+    adapter = GeminiAdapter(endpoint, token, local.SPLASH_MODEL, control["context"], maximum,
+                            control=control, sampling=sampling, effort=effort).start()
+    env = dict(os.environ, GEMINI_API_KEY="pi-qwen4", GOOGLE_GEMINI_BASE_URL=adapter.url)
+    for name in ("GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"):
+        env.pop(name, None)
+    # --settings applies to this session only: the agy sign-in and settings.json stay as they are.
+    argv = [agy, "--settings", json.dumps({"modelProvider": "gemini"}), "--model", "gemini-api://qwen4", *agy_args]
+    try:
+        return run_child(argv, env)
+    finally:
+        adapter.shutdown()
+        adapter.server_close()
+
+
 def main():
     if os.environ.get("PI_QWEN4_REMOTE_STATE"):
         local.STATE = Path(os.environ["PI_QWEN4_REMOTE_STATE"]).expanduser().resolve()
         local.LOCK = local.STATE / "lifecycle.lock"
     parser = argparse.ArgumentParser(
-        description="Connect Pi to a LAN Qwen4 server; change live options with /qwen.",
+        description="Connect Pi (or agy) to a LAN Qwen4 server; in Pi, change live options with /qwen.",
         epilog="CLI flags override PI_QWEN4_* environment defaults. Pass native Pi options after --. No model weights are needed on this computer.",
         allow_abbrev=False)
     parser.add_argument("--server", default=os.environ.get("PI_QWEN4_SERVER"), help="server URL or PI_QWEN4_SERVER")
@@ -144,6 +168,9 @@ def main():
     parser.add_argument("--repeat-penalty", type=float, help="PI_QWEN4_REPEAT_PENALTY")
     parser.add_argument("--system-agents", action=argparse.BooleanOptionalAction,
                         help="load this client's ~/.agents rules and skills; PI_QWEN4_SYSTEM_AGENTS=1 enables by default")
+    parser.add_argument("--client", type=str.lower,
+                        help="agent to run: pi (default) or agy, Antigravity CLI through a local Gemini API "
+                             "adapter (PI_QWEN4_CLIENT); options after -- go to that agent")
     parser.add_argument("--vsterm", metavar="TUNNEL",
                         help="reach the server through `vsterm forward` to this tunnel (PI_QWEN4_VSTERM); "
                              "--server is then its address on the tunnel machine, default http://127.0.0.1:8787")
@@ -195,10 +222,15 @@ def connect(args, parser, endpoint, token, sampling, pi_args, forward):
     maximum = args.max_tokens or min(local.DEFAULT_OUTPUT_CEILING, context // 2)
     if maximum >= context:
         parser.error("--max-tokens must be less than --context")
-    pi = str(local.ISOLATED_PI) if local.ISOLATED_PI.is_file() else shutil.which("pi")
-    if not args.configure_only and (not pi or not os.access(pi, os.X_OK)):
-        parser.error(f"install Pi 0.84.2 at {local.ISOLATED_PI}")
-    if args.system_agents:
+    if args.client == "agy":
+        agy = os.environ.get("PI_QWEN4_AGY") or shutil.which("agy")
+        if not args.configure_only and (not agy or not os.access(agy, os.X_OK)):
+            parser.error("install Antigravity CLI (agy) or point PI_QWEN4_AGY at it")
+    else:
+        pi = str(local.ISOLATED_PI) if local.ISOLATED_PI.is_file() else shutil.which("pi")
+        if not args.configure_only and (not pi or not os.access(pi, os.X_OK)):
+            parser.error(f"install Pi 0.84.2 at {local.ISOLATED_PI}")
+    if args.system_agents and args.client == "pi":
         instructions = Path.home() / ".agents/AGENTS.md"
         skills = Path.home() / ".agents/skills"
         if not instructions.is_file() or not skills.is_dir():
@@ -208,6 +240,9 @@ def connect(args, parser, endpoint, token, sampling, pi_args, forward):
     if args.configure_only:
         print(json.dumps(state, indent=2))
         return
+    if args.client == "agy":
+        return run_agy(agy, endpoint, token, dict(context=context, memory=memory), maximum, sampling,
+                       args.effort if args.explicit_effort else None, pi_args)
     local.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = dict(endpoint=endpoint, variant=local.SPLASH_MODEL, model=local.MODEL,
                     provider="qwen4-lan", context=context, maxTokens=maximum,

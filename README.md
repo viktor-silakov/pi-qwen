@@ -88,6 +88,25 @@ export PI_QWEN4_TEMPERATURE=0.3
 Without a LAN route to the server, `--vsterm <tunnel>` (or
 `PI_QWEN4_VSTERM`) reaches it through a vsterm tunnel; see the LAN guide.
 
+### Antigravity CLI (agy)
+
+`--client agy` (or `PI_QWEN4_CLIENT=agy`) runs [Antigravity CLI](https://antigravity.google)
+instead of Pi on the same server, through the same `--server`, `--vsterm` and token:
+
+```sh
+pi-qwen4-remote --client agy --server http://192.0.2.10:8787
+pi-qwen4-remote --client agy --vsterm devbox -- --mode plan   # agy options after --
+```
+
+agy speaks only the Gemini API, so the client starts a small adapter on
+`127.0.0.1` that turns Gemini requests into OpenAI chat completions for the
+gateway (text, thinking and tool calls; attachments become a text note because
+the model reads text only). agy runs with `modelProvider: "gemini"` through
+`--settings` for that session only, so its sign-in and `settings.json` stay as
+they are. `--effort` forces a reasoning effort; without it agy's own
+`/effort` applies. `/qwen` exists only in Pi. On the server machine itself,
+point `--server` at `http://127.0.0.1:8787`.
+
 Explicit flags override these defaults. See the LAN guide for memory, sampling
 and global-instruction environment settings. In a running remote Pi session:
 
