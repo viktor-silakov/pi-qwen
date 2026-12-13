@@ -30,7 +30,7 @@ class InstallerTests(unittest.TestCase):
         self.pi = self.root / "private pi"
         (self.pi / "bin").mkdir(parents=True)
         stub = self.pi / "bin/pi"
-        stub.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.84.2; else exit 99; fi\n')
+        stub.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.10.0; else exit 99; fi\n')
         stub.chmod(0o755)
 
     def tearDown(self):
@@ -59,7 +59,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotEqual(first, (self.prefix / "current").resolve())
         self.assertEqual(session.read_text(), 'test session\n')
-        self.assertEqual(json.loads((self.prefix / "install.json").read_text())["pi_version"], "0.84.2")
+        self.assertEqual(json.loads((self.prefix / "install.json").read_text())["pi_version"], "1.10.0")
         shim = (self.bin_dir / "pi-qwen4-remote").read_text()
         self.assertIn(str(self.pi / "bin/pi"), shim)
         self.assertIn(str(self.prefix / "state"), shim)
@@ -79,7 +79,7 @@ class InstallerTests(unittest.TestCase):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         stub = self.pi / "bin/pi"
-        stub.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.84.2; else\n'
+        stub.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.10.0; else\n'
                         'exec python3 -c \'import os; print(os.environ["PI_CODING_AGENT_DIR"])\'\nfi\n')
 
         class Process:

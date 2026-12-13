@@ -229,7 +229,7 @@ def connect(args, parser, endpoint, token, sampling, pi_args, forward):
     else:
         pi = str(local.ISOLATED_PI) if local.ISOLATED_PI.is_file() else shutil.which("pi")
         if not args.configure_only and (not pi or not os.access(pi, os.X_OK)):
-            parser.error(f"install Pi 0.84.2 at {local.ISOLATED_PI}")
+            parser.error(f"install Pi 1.10.0 at {local.ISOLATED_PI}")
     if args.system_agents and args.client == "pi":
         instructions = Path.home() / ".agents/AGENTS.md"
         skills = Path.home() / ".agents/skills"
@@ -247,7 +247,9 @@ def connect(args, parser, endpoint, token, sampling, pi_args, forward):
     settings = dict(endpoint=endpoint, variant=local.SPLASH_MODEL, model=local.MODEL,
                     provider="qwen4-lan", context=context, maxTokens=maximum,
                     backend="splash", sampling=sampling, remote=True, memory=memory)
-    env = dict(os.environ, PI_CODING_AGENT_DIR=str(local.pi_profile()), PI_OFFLINE="1", PI_TELEMETRY="0",
+    profile = local.pi_profile()
+    local.prepare_packages(pi, profile, settings["provider"])
+    env = dict(os.environ, PI_CODING_AGENT_DIR=str(profile), PI_OFFLINE="1", PI_TELEMETRY="0",
                PI_QWEN4_CONFIG=json.dumps(settings), PI_QWEN4_API_KEY=token)
     argv = [pi, "-e", str(ROOT / "qwen4-provider.ts"), "--provider", settings["provider"],
             "--model", local.MODEL, "--thinking", args.effort, *pi_args]

@@ -4,7 +4,7 @@
 Pi on the client computer, so file access, shell tools, project instructions,
 skills and sessions belong to the client. The client does not need Splash or
 model weights. Both commands use Python's standard library; the Pi client
-also needs Node.js 22.19+ and the pinned Pi 0.84.2.
+also needs Node.js 22.19+ and the pinned Pi 1.10.0.
 
 ## Start the server
 
@@ -111,7 +111,7 @@ curl -fsSL https://raw.githubusercontent.com/viktor-silakov/pi-qwen/main/install
 ```
 
 No model files, Splash runtime, Git checkout or sudo are needed. This installs
-the `pi-qwen4-remote` command into `~/.local/bin` and Pi 0.84.2 privately into
+the `pi-qwen4-remote` command into `~/.local/bin` and Pi 1.10.0 privately into
 `~/.local/share/pi-qwen4/pi`. Add `~/.local/bin` to PATH if needed.
 The installer resolves `main` to one commit before downloading client files.
 Run the same command again to update. Releases are activated after successful
@@ -135,7 +135,7 @@ Alternatively, install directly from a checkout:
 ```sh
 cd /path/to/pi-qwen
 npm install --global --ignore-scripts --prefix "$HOME/.local/share/pi-qwen4/pi" \
-  @earendil-works/pi-coding-agent@0.84.2
+  @earendil-works/pi-coding-agent@1.10.0
 mkdir -p "$HOME/.local/bin" "$HOME/.config/pi-qwen4"
 ln -s "$PWD/pi-qwen4-remote" "$HOME/.local/bin/pi-qwen4-remote"
 export PATH="$HOME/.local/bin:$PATH"
