@@ -51,7 +51,7 @@ node -e 'const [a,b]=process.versions.node.split(".").map(Number); if(a<22||(a==
 PI_REMOTE_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/pi-qwen4-install.XXXXXX")"
 trap 'rm -rf -- "$PI_REMOTE_TEMP"' EXIT
 mkdir "$PI_REMOTE_TEMP/client"
-PI_REMOTE_FILES=(pi-qwen4-remote pi-qwen4 qwen4_common.py qwen4-provider.ts)
+PI_REMOTE_FILES=(pi-qwen4-remote pi-qwen4 qwen4_common.py qwen4_gemini.py qwen4-provider.ts)
 
 if [ -n "$PI_REMOTE_SOURCE" ]; then
   for PI_REMOTE_FILE in "${PI_REMOTE_FILES[@]}"; do
@@ -115,7 +115,7 @@ python3 - "$PI_REMOTE_TEMP/client" <<'PY'
 import ast,sys
 from pathlib import Path
 root=Path(sys.argv[1])
-for name in ('pi-qwen4-remote','pi-qwen4','qwen4_common.py'):
+for name in ('pi-qwen4-remote','pi-qwen4','qwen4_common.py','qwen4_gemini.py'):
     ast.parse((root/name).read_text(),filename=name)
 PY
 if [ ! -x "$PI_REMOTE_PI_PREFIX/bin/pi" ] || \

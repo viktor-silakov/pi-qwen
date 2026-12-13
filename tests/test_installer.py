@@ -13,7 +13,7 @@ from contextlib import contextmanager
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from qwen4_server import Engine, Gateway
-FILES = ("pi-qwen4-remote", "pi-qwen4", "qwen4_common.py", "qwen4-provider.ts")
+FILES = ("pi-qwen4-remote", "pi-qwen4", "qwen4_common.py", "qwen4_gemini.py", "qwen4-provider.ts")
 
 
 @unittest.skipUnless(shutil.which("node") and shutil.which("npm"), "installer requires Node and npm")

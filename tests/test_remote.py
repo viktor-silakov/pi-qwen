@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -178,3 +179,56 @@ class RemoteVstermTests(unittest.TestCase):
         for flags in (["--vsterm", "gpu-mac;rm"], ["--vsterm", "gpu-mac", "--server", "https://127.0.0.1:8787"]):
             with self.subTest(flags=flags), self.assertRaises(SystemExit):
                 self.run_client([*flags, "--status"], error=AssertionError("Unexpected network request"))
+
+
+class AgyClientTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.agy = self.root / "agy"
+        self.agy.write_text("#!/bin/sh\n")
+        self.agy.chmod(0o755)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_agy(self, values=None, flags=None):
+        env = dict(PATH="", PI_QWEN4_SERVER="http://127.0.0.1:8787", PI_QWEN4_API_KEY="remote-env-test-token",
+                   PI_QWEN4_AGY=str(self.agy), GOOGLE_API_KEY="real-key")
+        env.update(values or {})
+        seen = {}
+
+        def child(argv, child_env):
+            seen.update(argv=argv, env=child_env)
+            # The adapter answers while agy runs.
+            with urlopen(child_env["GOOGLE_GEMINI_BASE_URL"] + "/v1beta/models/qwen4", timeout=5) as response:
+                seen["model"] = json.load(response)
+            return 0
+
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(sys, "argv", ["pi-qwen4-remote", *(flags or [])]), \
+                patch.object(remote.local, "ISOLATED_PI", self.root / "missing-pi"), \
+                patch.object(remote, "request_json", return_value=dict(context=262144, memory="26G")) as request, \
+                patch.object(remote, "run_child", side_effect=child), \
+                patch.object(remote.os, "execve", side_effect=AssertionError("agy must run as a child")):
+            code = remote.main()
+        return code, seen, request.call_args_list
+
+    def test_agy_runs_on_the_local_gemini_adapter_without_pi(self):
+        code, seen, requests = self.run_agy(flags=["--client", "agy", "--", "-p", "hi"])
+        argv, env = seen["argv"], seen["env"]
+        self.assertEqual(code, 0)
+        self.assertEqual(argv[0], str(self.agy))
+        self.assertEqual(argv[1:], ["--settings", '{"modelProvider": "gemini"}', "--model", "gemini-api://qwen4", "-p", "hi"])
+        self.assertTrue(env["GOOGLE_GEMINI_BASE_URL"].startswith("http://127.0.0.1:"))
+        self.assertEqual(env["GEMINI_API_KEY"], "pi-qwen4")
+        self.assertNotIn("GOOGLE_API_KEY", env)
+        self.assertEqual(seen["model"]["inputTokenLimit"], 262144)
+        self.assertEqual(requests[-1].args[1:], ("/configure", "remote-env-test-token", {"context": 262144, "memory": "26G"}))
+
+    def test_client_comes_from_the_environment_and_is_validated(self):
+        code, seen, _ = self.run_agy({"PI_QWEN4_CLIENT": "AGY"})
+        self.assertEqual(seen["argv"][0], str(self.agy))
+        with self.assertRaises(SystemExit):
+            self.run_agy(flags=["--client", "codex"])
+
