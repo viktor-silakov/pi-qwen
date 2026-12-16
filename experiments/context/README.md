@@ -1,6 +1,6 @@
 # Pi context benchmark
 
-Compare the classic harness with the experimental `state`, `guided`, `working`, and `working-v2` harnesses on the
+Compare the classic harness with the experimental `state`, `guided`, `working`, `working-v2`, and `adaptive` harnesses on the
 same Qwen model (`qwen4:35b-a3b-nvfp4`, served as `local/qwen4`), task versions,
 and inference settings.
 
@@ -192,3 +192,6 @@ different inputs. Use the first measured input to check the target.
 Inspect uncached input, cache reads, output and acceptance separately.
 Treat preflight as a scheduling aid. A busy interval during the run still
 excludes it from clean timing comparisons.
+
+Use the [practice benchmarks](practice.md) for seeded maintenance, long
+development and Chromium feedback runs with Classic, Adaptive or Auto.

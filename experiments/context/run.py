@@ -25,8 +25,14 @@ PROJECT = ROOT.parents[1]
 FAILED = PROJECT / ".state" / "failed"
 CONTEXT = 1_048_576
 SUITES = ("dev", "smoke")
-HARNESS_PROFILES = ("classic", "state", "guided", "working", "working-v2")
 WORKING_CONTEXT = "working-context.mjs"
+PROJECTION_MODULES = {
+    "working": WORKING_CONTEXT,
+    "working-v2": "working-v2.mjs",
+    "adaptive": "adaptive-context.mjs",
+}
+HARNESS_PROFILES = ("classic", "state", "guided", *PROJECTION_MODULES)
+MAX_PI_TIMEOUT = 600
 MAX_RESULT_BYTES = 256 * 1024
 MAX_ARTIFACT_FILE_BYTES = 128 * 1024
 MAX_ARTIFACT_TOTAL_BYTES = 512 * 1024
@@ -249,7 +255,7 @@ def validate_result(result, harness, suite="smoke", effort=None):
                 _require(type(value) in (int, float) and 0 <= value < math.inf, "metric seconds")
             else:
                 _require(type(value) is int and value >= 0, "metric count")
-        if harness in ("working", "working-v2"):
+        if harness in PROJECTION_MODULES:
             calls = metrics.get("projection_calls")
             changes = metrics.get("projection_changes")
             _require(calls is not None and changes is not None and
@@ -317,7 +323,7 @@ def validate_result(result, harness, suite="smoke", effort=None):
     return public
 
 
-def _execute(arguments, operation, *, progress=False, suite="smoke"):
+def _execute(arguments, operation, *, progress=False, suite="smoke", browser_request=None):
     if progress:
         progress_lines = PROGRESS_LINES | {
             message for slug in _suite_tasks(suite)
@@ -330,6 +336,8 @@ def _execute(arguments, operation, *, progress=False, suite="smoke"):
             assert process.stdout is not None
             for line in process.stdout:
                 line = line.strip()
+                if browser_request is not None and line.startswith("BROWSER_REQUEST "):
+                    browser_request(line)
                 if line in progress_lines or SANDBOX_ERROR.fullmatch(line):
                     print(line, flush=True)
             returncode = process.wait()
@@ -457,18 +465,42 @@ def _save_result(result, history, report=None, products=None):
     return destination
 
 
-def measure(tunnel, harness, suite, effort="low"):
+def _browser_request_handler(tunnel, remote_path, task):
+    from bridge import respond_to_check
+
+    version = task.get("version", "")
+    match = re.search(r"\.seed([0-9]{1,2})$", version) if isinstance(version, str) else None
+    if not match:
+        raise RunError("Auto-check browser tasks require a version with a browser seed.")
+    seed = int(match[1])
+    return lambda line: respond_to_check(line, tunnel, remote_path, seed)
+
+
+def measure(tunnel, harness, suite, effort="low", *, auto_check=False, pi_timeout=None):
     if harness not in HARNESS_PROFILES:
         raise RunError("Unknown benchmark harness.")
-    working_context = PROJECT / WORKING_CONTEXT
-    if harness in ("working", "working-v2") and not working_context.is_file():
-        raise RunError("The working-context.mjs extension is missing.")
+    if auto_check and (harness != "classic" or suite != "dev"):
+        raise RunError("--auto-check requires classic development.")
+    if pi_timeout is not None and (type(pi_timeout) is not int or not 1 <= pi_timeout <= MAX_PI_TIMEOUT):
+        raise RunError("The Pi timeout must be between 1 and 600 seconds.")
+    module = PROJECTION_MODULES.get(harness)
+    if module and not all((PROJECT / name).is_file() for name in (WORKING_CONTEXT, module)):
+        raise RunError("The context projection extension is missing.")
     remote_path = f"/tmp/pi-qwen-context-{uuid4().hex}"
     remote = f"{tunnel}:{remote_path}"
+    browser_request = None
+    if auto_check:
+        browser_task = _suite_tasks(suite).get("browser-report")
+        if browser_task is not None:
+            browser_request = _browser_request_handler(tunnel, remote_path, browser_task)
     _remote(tunnel, f"umask 077 && mkdir {shlex.quote(remote_path)}", "Creating remote workspace")
     try:
         uploads = {name: ROOT / name for name in ("bench.py", "tasks.py")}
         arguments = ["python3", "-c", HOST_PREFLIGHT_SCRIPT, "--output", "result.json", "--suite", suite, "--effort", effort]
+        if auto_check:
+            arguments.append("--auto-check")
+            if browser_request is not None:
+                uploads["bridge.py"] = ROOT / "bridge.py"
         if suite == "dev":
             uploads["dev_tasks.py"] = ROOT / "dev_tasks.py"
             arguments.extend(("--artifacts-output", "artifacts.json"))
@@ -479,17 +511,17 @@ def measure(tunnel, harness, suite, effort="low"):
         if harness == "guided":
             uploads["guided.ts"] = ROOT / "guided.ts"
             arguments.extend(("--guidance", "guided.ts"))
-        if harness in ("working", "working-v2"):
-            uploads[WORKING_CONTEXT] = working_context
-            module = WORKING_CONTEXT
-            if harness == "working-v2":
-                module = "working-v2.mjs"
-                uploads[module] = PROJECT / module
+        if module:
+            uploads[WORKING_CONTEXT] = PROJECT / WORKING_CONTEXT
+            uploads[module] = PROJECT / module
             arguments.extend(("--working-context", module))
+        if pi_timeout is not None:
+            arguments.extend(("--pi-timeout", str(pi_timeout)))
         for name, source in uploads.items():
             _execute(["vsterm", "cp", str(source), f"{remote}/{name}"], f"Uploading {name}")
         command = f"cd {shlex.quote(remote_path)} && {shlex.join(arguments)}"
-        _remote(tunnel, command, "Running the remote benchmark", progress=True, suite=suite)
+        progress_options = {"browser_request": browser_request} if browser_request is not None else {}
+        _remote(tunnel, command, "Running the remote benchmark", progress=True, suite=suite, **progress_options)
         temporary = Path(tempfile.mkdtemp(prefix="pi-qwen-context-"))
         result_path = temporary / "result.json"
         keep_result = False
@@ -500,6 +532,15 @@ def measure(tunnel, harness, suite, effort="low"):
             )
             try:
                 result = _read_result(result_path, harness, suite, effort)
+                if pi_timeout is not None:
+                    _require(result["settings"].get("pi_timeout_seconds") == pi_timeout, "settings.pi_timeout_seconds")
+                if auto_check:
+                    _require(result["settings"].get("auto_check") is True, "settings.auto_check")
+                    for task in result["tasks"]:
+                        checks = task["metrics"].get("auto_checks")
+                        stops = task["metrics"].get("auto_stops")
+                        _require(type(checks) is int and type(stops) is int and 0 <= stops <= min(1, checks),
+                                 "automatic verification counters")
             except RunError as error:
                 keep_result = True
                 raise RunError(f"{error} Unvalidated result retained at {result_path}.") from None
@@ -566,6 +607,7 @@ def main():
     parser.add_argument("--tunnel", required=True, help="VS Term tunnel name")
     parser.add_argument("--repeat", type=int, default=1, help="number of rounds with the selected suites and efforts")
     parser.add_argument("--harness", choices=HARNESS_PROFILES, default="classic")
+    parser.add_argument("--auto-check", action="store_true", help="Stop classic development after verified readiness")
     parser.add_argument("--suite", choices=(*SUITES, "all"), default="dev", help="task suite (default: dev)")
     parser.add_argument("--effort", choices=("low", "high", "both"), default="low")
     parser.add_argument("--history", type=Path, default=ROOT / "history")
@@ -573,6 +615,8 @@ def main():
     options = parser.parse_args()
     if not _matches(options.tunnel, IDENTIFIER):
         parser.error("--tunnel must be a VS Term tunnel name")
+    if options.auto_check and (options.suite != "dev" or options.harness != "classic"):
+        parser.error("--auto-check requires classic development")
     if options.repeat < 1:
         parser.error("--repeat must be positive")
     suites = SUITES if options.suite == "all" else (options.suite,)
@@ -581,7 +625,8 @@ def main():
     try:
         for index, (suite, effort, metadata) in enumerate(_measurements(suites, options.effort, options.repeat), 1):
             print(f"Running 1M benchmark {index}/{total} ({suite}, {effort} effort)", flush=True)
-            result, products = measure(options.tunnel, options.harness, suite, effort)
+            kwargs = {"auto_check": True} if options.auto_check else {}
+            result, products = measure(options.tunnel, options.harness, suite, effort, **kwargs)
             result.update(metadata)
             if all(row["metrics"]["turns"] == 0 for row in result["tasks"]):
                 destination = _save_result(result, FAILED)

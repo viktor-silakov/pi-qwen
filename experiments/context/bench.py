@@ -43,6 +43,8 @@ OUTPUT_LIMIT = 128 * 1024
 BASH_TIMEOUT = 15
 BASH_OUTPUT_LIMIT = 20 * 1024
 BASH_COMMAND_LIMIT = 16 * 1024
+AUTO_EXIT = 82
+AUTO_REPLY_TIMEOUT = 75
 ARTIFACT_LIMIT = 512 * 1024
 HOST_SAMPLE_INTERVAL = 5
 HOST_CPU_LOAD_INFO = 3
@@ -90,6 +92,129 @@ export default function (pi) {
           socket.on("error", reject);
           socket.setTimeout(18000, () => socket.destroy(new Error("Bash broker timed out.")));
         });
+        return {
+          content: [{ type: "text", text: outcome.output + "\nExit code: " + outcome.code }],
+          details: { benchmarkBash: true, exitCode: outcome.code, test: outcome.test, testPassed: outcome.testPassed },
+          isError: outcome.code !== 0,
+        };
+      },
+    });
+  }
+
+  pi.on("session_start", () => {
+    if (pi.getThinkingLevel() !== config.effort) process.exit(80);
+    if (config.state && !pi.getActiveTools().includes("step_state")) process.exit(78);
+    if (config.socket) {
+      if (!pi.getActiveTools().includes("bash")) process.exit(79);
+      writeFileSync(config.ready, "ready", { flag: "wx" });
+    }
+  });
+  pi.on("tool_call", event => {
+    if (config.state && event.toolName === "step_state") return;
+    if (config.socket && event.toolName === "bash") return;
+    const path = event.input?.path;
+    if (typeof path === "string" && !path.startsWith("~") && !path.startsWith("@")) {
+      const rel = relative(cwd, resolve(cwd, path));
+      if (rel && !rel.startsWith(".." + sep) && rel !== "..") {
+        let checked = cwd;
+        try {
+          for (const part of rel.split(sep)) {
+            checked = resolve(checked, part);
+            const details = lstatSync(checked, { throwIfNoEntry: false });
+            if (details?.isSymbolicLink() || (details?.isFile() && details.nlink !== 1)) {
+              return { block: true, reason: "Symbolic links are outside the benchmark tool scope." };
+            }
+          }
+        } catch {
+          return { block: true, reason: "Could not verify the benchmark path." };
+        }
+        if (event.toolName === "read" && (config.socket || readable.has(rel))) return;
+        if (["write", "edit"].includes(event.toolName) && writable.has(rel)) return;
+      }
+    }
+    return { block: true, reason: "Use only the benchmark project and permitted submission files." };
+  });
+}
+"""
+
+AUTO_GUARD = r"""
+import { existsSync, lstatSync, realpathSync, writeFileSync } from "node:fs";
+import { relative, resolve, sep } from "node:path";
+import { createConnection } from "node:net";
+import { Type } from "typebox";
+
+export default function (pi) {
+  const cwd = realpathSync(process.cwd());
+  const config = BENCHMARK_CONFIG;
+  const readable = new Set(["main.py", ...config.files]);
+  const writable = new Set(config.writable);
+
+  function brokerRequest(payload, timeout) {
+    return new Promise((accept, reject) => {
+      const socket = createConnection(config.socket);
+      let response = "";
+      socket.setEncoding("utf-8");
+      socket.on("connect", () => socket.write(JSON.stringify(payload) + "\n"));
+      socket.on("data", chunk => { response += chunk; });
+      socket.on("end", () => {
+        try { accept(JSON.parse(response)); } catch (error) { reject(error); }
+      });
+      socket.on("error", reject);
+      socket.setTimeout(timeout, () => socket.destroy(new Error("Broker timed out.")));
+    });
+  }
+
+  if (config.auto) {
+    let edited = false;
+    let candidate = false;
+    let sequence = 0;
+    pi.on("before_agent_start", () => { candidate = false; });
+    pi.on("tool_result", event => {
+      if (event.toolName === "write" || event.toolName === "edit") {
+        const path = event.input?.path;
+        if (typeof path === "string" && resolve(cwd, path) === resolve(cwd, "main.py")) {
+          if (!event.isError) edited = true;
+          candidate = false;
+        }
+      }
+      if (event.toolName === "bash") {
+        candidate = edited && !event.isError && event.details?.benchmarkBash === true && event.details.exitCode === 0;
+      }
+    });
+    function emitAuto(type, id) {
+      return new Promise((done, fail) => {
+        const message = JSON.stringify({ type, id, nonce: config.auto.nonce }) + "\n";
+        process.stderr.write(message, error => error ? fail(error) : done());
+      });
+    }
+    // The next provider request cannot begin until this boundary settles.
+    pi.on("context", async () => {
+      if (!candidate || !existsSync(config.auto.ready)) return;
+      candidate = false;
+      const id = ++sequence;
+      try {
+        await emitAuto("benchmark_auto_request", id);
+        const response = await brokerRequest({ verify: id, nonce: config.auto.nonce }, config.auto.timeout);
+        if (response.accepted !== true) return;
+        await emitAuto("benchmark_auto_accepted", id);
+        process.exit(config.auto.exit);
+      } catch {
+        // Missing verifier or closed socket lets the normal run continue.
+      }
+    });
+  }
+
+  if (config.socket) {
+    pi.registerTool({
+      name: "bash",
+      label: "Bash",
+      description: "Run Bash in the project directory with no network. Python 3 and standard shell utilities are available.",
+      parameters: Type.Object({
+        command: Type.String({ description: "Bash command to run in the project directory" }),
+        timeout: Type.Optional(Type.Number({ description: "Timeout in seconds, up to 15" })),
+      }),
+      async execute(_id, params) {
+        const outcome = await brokerRequest({ command: params.command, timeout: params.timeout }, 18000);
         return {
           content: [{ type: "text", text: outcome.output + "\nExit code: " + outcome.code }],
           details: { benchmarkBash: true, exitCode: outcome.code, test: outcome.test, testPassed: outcome.testPassed },
@@ -461,6 +586,7 @@ def inspect_program(work, script, argv, stdin, files=()):
         "(version 1)", "(allow default)", "(deny network*)", "(deny process-fork)",
         "(deny process-exec)", matcher("allow process-exec", "literal", trusted_executables),
         "(deny file-write*)", "(deny file-read-data)",
+        matcher("deny file-read-metadata", "subpath", [work.parent / "runtime" / "auto-control"]),
         matcher("allow file-read-data", "literal", [
             "/", "/dev/null", "/dev/random", "/dev/urandom", work, executable, script, *files,
             framework / "Python", framework / "Python3", *fixture_parents(work, files),
@@ -604,6 +730,7 @@ def bash_policy(work, binaries, immutable):
     rules = [
         "(version 1)", "(deny default)",
         "(allow file-read-metadata)", "(allow process-fork)",
+        matcher("deny file-read-metadata", "subpath", [binaries.parent / "auto-control"]),
         "(allow sysctl-read (sysctl-name \"kern.osrelease\") (sysctl-name \"hw.ncpu\"))",
         matcher("allow process-exec", "literal", commands),
         matcher("allow file-read-data", "literal", [
@@ -642,6 +769,27 @@ def bash_response(command, timeout, work, binaries, rules, process_limit):
     return {"code": process.returncode, "output": output, "test": evidence is not None, "testPassed": evidence}
 
 
+def auto_reply_path(runtime, request_id):
+    return runtime / "auto-control" / f"auto-{request_id}.json"
+
+
+def broker_verdict(runtime, request, spec):
+    request_id = request.get("verify")
+    nonce = spec.get("auto_nonce")
+    if not nonce or request.get("nonce") != nonce or type(request_id) is not int or request_id < 1:
+        return {"accepted": False}
+    reply = auto_reply_path(runtime, request_id)
+    deadline = time.monotonic() + AUTO_REPLY_TIMEOUT - 2
+    while time.monotonic() < deadline:
+        try:
+            return {"accepted": json.loads(reply.read_text(encoding="utf-8")) is True}
+        except FileNotFoundError:
+            time.sleep(0.025)
+        except (OSError, ValueError):
+            break
+    return {"accepted": False}
+
+
 def bash_broker(runtime):
     spec = json.loads((runtime / "bash-spec.json").read_text())
     work = Path(spec["work"])
@@ -658,12 +806,17 @@ def bash_broker(runtime):
             self.request.settimeout(2)
             try:
                 request = json.loads(self.rfile.readline(BASH_COMMAND_LIMIT + 1))
-                command = request["command"]
-                timeout = float(request.get("timeout", BASH_TIMEOUT))
-                if not isinstance(command, str) or not command or len(command.encode()) > BASH_COMMAND_LIMIT or "\0" in command:
+                if not isinstance(request, dict):
                     raise ValueError
-                response = bash_response(command, min(BASH_TIMEOUT, max(1, timeout)),
-                                         work, binaries, rules, process_limit)
+                if "verify" in request:
+                    response = broker_verdict(runtime, request, spec)
+                else:
+                    command = request["command"]
+                    timeout = float(request.get("timeout", BASH_TIMEOUT))
+                    if not isinstance(command, str) or not command or len(command.encode()) > BASH_COMMAND_LIMIT or "\0" in command:
+                        raise ValueError
+                    response = bash_response(command, min(BASH_TIMEOUT, max(1, timeout)),
+                                             work, binaries, rules, process_limit)
             except (OSError, ValueError, TypeError, KeyError):
                 response = {"code": 126, "output": "Invalid Bash request.", "test": False}
             try:
@@ -684,9 +837,9 @@ def bash_broker(runtime):
 
 
 @contextmanager
-def development_shell(runtime, work, immutable):
+def development_shell(runtime, work, immutable, auto_nonce=None):
     (runtime / "bash-spec.json").write_text(json.dumps({
-        "work": str(work), "immutable": list(immutable),
+        "work": str(work), "immutable": list(immutable), "auto_nonce": auto_nonce,
     }))
     pathname = runtime / "bash.sock"
     arguments = [sys.executable, "-ISB", str(Path(__file__).resolve()), "--bash-broker", str(runtime)]
@@ -906,36 +1059,189 @@ def read_metrics(lines, stages=None, context_metrics=None):
     return metrics, dict(tools), provider_verified
 
 
-def rpc_development(command, work, env, prompts, events):
-    deadline = time.monotonic() + PI_TIMEOUT
+class AutoAccepted(Exception):
+    """Authenticated completion at the final RPC context boundary."""
+
+
+def browser_accepted(stdout: str) -> bool:
+    from bridge import request_check
+
+    return request_check(stdout, Path(__file__).resolve().parent)
+
+
+def submission_source(script):
+    with os.fdopen(os.open(script, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > OUTPUT_LIMIT:
+            raise ValueError("Invalid submission file.")
+        source = stream.read(OUTPUT_LIMIT + 1)
+        if len(source) > OUTPUT_LIMIT:
+            raise ValueError("Invalid submission size.")
+        current = script.lstat()
+        if (current.st_ino, current.st_dev) != (metadata.st_ino, metadata.st_dev) or current.st_nlink != 1:
+            raise ValueError("Submission changed during read.")
+        return source
+
+
+def original_fixtures(work, fixtures, immutable):
+    for name in immutable:
+        fixture = work / name
+        if fixture.is_symlink() or not fixture.is_file() or fixture.read_bytes() != fixtures[name].encode():
+            raise BenchmarkError("An immutable benchmark fixture changed.")
+
+
+def check_submission(task, work, script, immutable, source, captured, metrics, *, browser=False):
+    def run(argv, stdin):
+        try:
+            completed = inspect_program(work, script, argv, stdin, [work / name for name in immutable])
+            if browser and completed.returncode == 0:
+                captured.append(completed.stdout)
+            return completed
+        except subprocess.TimeoutExpired:
+            metrics["program_timeouts"] += 1
+            return subprocess.CompletedProcess(argv, 124, "", "Program timed out.")
+
+    checks = task["check"](run)
+    check_source = task.get("check_source")
+    if check_source and source is not None:
+        checks = [*checks, *check_source(source.decode("utf-8"))]
+    return checks
+
+
+def checks_passed(checks):
+    return bool(checks) and all(check.get("passed") is True for check in checks)
+
+
+class AutoCheck:
+    def __init__(self, runtime, task_id, task, work, script, fixtures, immutable):
+        self.runtime = runtime
+        self.nonce = uuid.uuid4().hex
+        self.ready = runtime / "auto-control" / "ready"
+        self.ready.parent.mkdir(mode=0o700)
+        self.task_id = task_id
+        self.task = task
+        self.work = work
+        self.script = script
+        self.fixtures = fixtures
+        self.immutable = immutable
+        self.checked = 0
+        self.stopped = 0
+        self.accepted_source = None
+        self.accepted_stdout = None
+        self.seen = set()
+        if script.is_file():
+            self.seen.add(sha256(submission_source(script)).digest())
+
+    def config(self):
+        return {"nonce": self.nonce, "ready": str(self.ready),
+                "timeout": AUTO_REPLY_TIMEOUT * 1000, "exit": AUTO_EXIT}
+
+    def verify(self):
+        try:
+            source = submission_source(self.script)
+            fingerprint = sha256(source).digest()
+            if fingerprint in self.seen:
+                return False
+            self.seen.add(fingerprint)
+            self.checked += 1
+            original_fixtures(self.work, self.fixtures, self.immutable)
+            captured = []
+            browser = self.task_id == "browser-report"
+            checks = check_submission(self.task, self.work, self.script, self.immutable,
+                                      source, captured, {"program_timeouts": 0}, browser=browser)
+            if not checks_passed(checks) or (browser and (
+                len(captured) != 1 or browser_accepted(captured[0]) is not True
+            )):
+                return False
+            original_fixtures(self.work, self.fixtures, self.immutable)
+            if submission_source(self.script) != source:
+                return False
+            self.accepted_source = source
+            if browser:
+                self.accepted_stdout = captured[0]
+            return True
+        except Exception:
+            # The control path is optional and emits no hidden diagnostics.
+            return False
+
+    def reply(self, request_id, accepted):
+        reply = auto_reply_path(self.runtime, request_id)
+        temporary = reply.with_suffix(".tmp")
+        temporary.write_text(json.dumps(accepted), encoding="utf-8")
+        temporary.replace(reply)
+
+
+def rpc_development(command, work, env, prompts, events, *, auto=None, pi_timeout=PI_TIMEOUT):
+    deadline = time.monotonic() + pi_timeout
     with subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE if auto is not None else subprocess.DEVNULL,
                           start_new_session=True) as child, selectors.DefaultSelector() as selector:
-        pending = b""
-        selector.register(child.stdout, selectors.EVENT_READ)
+        final_phase = False
+        edited = False
+        final_bash = False
+        approved = None
+        streams = [child.stdout, child.stderr] if auto is not None else [child.stdout]
+        pending = {stream: b"" for stream in streams}
+        for stream in streams:
+            os.set_blocking(stream.fileno(), False)
+            selector.register(stream, selectors.EVENT_READ)
 
         def wait_event(kind, request_id=None):
-            nonlocal pending
+            nonlocal approved, edited, final_bash
             while True:
-                while b"\n" in pending:
-                    raw, pending = pending.split(b"\n", 1)
-                    line = raw.decode(errors="replace")
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(event, dict):
-                        continue
-                    events.write(line + "\n")
-                    if event.get("type") == kind and (request_id is None or event.get("id") == request_id):
-                        return event
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
-                    raise subprocess.TimeoutExpired(command, PI_TIMEOUT)
-                chunk = os.read(child.stdout.fileno(), 65536)
-                if not chunk:
+                for stream in streams:
+                    while b"\n" in pending[stream]:
+                        raw, pending[stream] = pending[stream].split(b"\n", 1)
+                        line = raw.decode(errors="replace")
+                        try:
+                            event = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(event, dict):
+                            continue
+                        event_type = event.get("type")
+                        if stream is child.stderr:
+                            auto_id = event.get("id")
+                            if event.get("nonce") != auto.nonce or type(auto_id) is not int or auto_id < 1:
+                                continue
+                            if event_type == "benchmark_auto_request":
+                                accepted = final_phase and edited and final_bash and kind == "agent_end" and auto.verify()
+                                approved = auto_id if accepted else None
+                                try:
+                                    auto.reply(auto_id, accepted)
+                                except OSError:
+                                    approved = None
+                            elif event_type == "benchmark_auto_accepted" and final_phase and kind == "agent_end" and approved == auto_id:
+                                raise AutoAccepted
+                            continue
+                        if event_type == "tool_execution_end" and not event.get("isError"):
+                            name = event.get("toolName")
+                            if name in ("write", "edit"):
+                                edited = True
+                                final_bash = False
+                            elif name == "bash":
+                                details = (event.get("result") or {}).get("details") or {}
+                                final_bash = final_phase and details.get("benchmarkBash") is True and details.get("exitCode") == 0
+                        events.write(line + "\n")
+                        if event_type == kind and (request_id is None or event.get("id") == request_id):
+                            return event
+                if not selector.get_map():
                     raise BenchmarkError("Pi ended before completing a development phase.")
-                pending += chunk
+                remaining = deadline - time.monotonic()
+                ready = selector.select(remaining) if remaining > 0 else []
+                if not ready:
+                    raise subprocess.TimeoutExpired(command, pi_timeout)
+                for key, _ in ready:
+                    stream = key.fileobj
+                    while True:
+                        try:
+                            chunk = os.read(stream.fileno(), 65536)
+                        except BlockingIOError:
+                            break
+                        if not chunk:
+                            selector.unregister(stream)
+                            break
+                        pending[stream] += chunk
 
         try:
             ready_file = Path(env["TMPDIR"]) / "guard-ready"
@@ -946,6 +1252,10 @@ def rpc_development(command, work, env, prompts, events):
                 time.sleep(0.02)
             for index, prompt in enumerate(prompts, 1):
                 request_id = f"phase_{index}"
+                final_phase = index == len(prompts)
+                final_bash = False
+                if auto is not None and final_phase:
+                    auto.ready.touch(exist_ok=False)
                 events.write(json.dumps({"type": "benchmark_stage", "name": request_id}) + "\n")
                 request = {"id": request_id, "type": "prompt", "message": prompt}
                 child.stdin.write(json.dumps(request).encode() + b"\n")
@@ -956,6 +1266,12 @@ def rpc_development(command, work, env, prompts, events):
                 wait_event("agent_end")
             child.stdin.close()
             return child.wait(timeout=5)
+        except AutoAccepted:
+            child.stdin.close()
+            if child.wait(timeout=5) != AUTO_EXIT or submission_source(auto.script) != auto.accepted_source:
+                raise BenchmarkError("The automatically checked submission changed before exit.")
+            auto.stopped = 1
+            return 0
         finally:
             stop_group(child)
 
@@ -995,19 +1311,28 @@ def safe_artifacts(work, task):
 
 
 def render_guard(config, working_context=None, counters=None):
-    source = GUARD.replace("BENCHMARK_CONFIG", json.dumps(config))
+    template = AUTO_GUARD if config.get("auto") else GUARD
+    source = template.replace("BENCHMARK_CONFIG", json.dumps(config))
     if working_context is None:
         return source
     hook = WORKING_CONTEXT_HOOK.replace("COUNTER_FILE", json.dumps(str(counters)))
     module = working_context.read_text(encoding="utf-8")
-    if working_context.name == "working-v2.mjs":
+    projection = {
+        "working-v2.mjs": ('import { projectWorking } from "./working-context.mjs";', "projectWorkingV2"),
+        "adaptive-context.mjs": ('import { projectWorking as compressPhase } from "./working-context.mjs";',
+                                 "projectAdaptive"),
+    }.get(working_context.name)
+    if projection:
         # The sandbox permits loading just the generated extension.
         dependency = working_context.with_name("working-context.mjs").read_text(encoding="utf-8")
+        expected_import, function = projection
         first, _, body = module.partition("\n")
-        if first.strip() != 'import { projectWorking } from "./working-context.mjs";':
+        if first.strip() != expected_import:
             raise BenchmarkError("The working context hook failed in Pi.")
+        if function == "projectAdaptive":
+            dependency = dependency.replace("export function projectWorking(", "function compressPhase(", 1)
         module = dependency + "\n" + body
-        hook = hook.replace("projectWorking(", "projectWorkingV2(")
+        hook = hook.replace("projectWorking(", function + "(")
     return module + "\n" + source.replace(
         "  const cwd =", hook + "  const cwd =", 1,
     )
@@ -1025,7 +1350,7 @@ def read_projection_counts(path, turns):
 
 
 def benchmark_task(launcher, task_id, task, temp, extension, guidance, development=False, effort="low",
-                   *, working_context=None):
+                   *, working_context=None, auto_check=False, pi_timeout=PI_TIMEOUT):
     work = temp / "project"
     work.mkdir()
     runtime = temp / "runtime"
@@ -1051,10 +1376,14 @@ def benchmark_task(launcher, task_id, task, temp, extension, guidance, developme
     timed_out = False
     errors = ""
     stages = [] if development else None
-    shell = development_shell(runtime, work, immutable) if development else nullcontext(None)
+    auto = AutoCheck(runtime, task_id, task, work, script, fixtures, immutable) if development and auto_check else None
+    shell = (development_shell(runtime, work, immutable, auto_nonce=auto.nonce if auto else None)
+             if development else nullcontext(None))
     with shell as socket_path, tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as events:
         config["socket"] = str(socket_path) if socket_path else None
         config["ready"] = str(runtime / "guard-ready")
+        if auto is not None:
+            config["auto"] = auto.config()
         counters = runtime / "projections.json"
         guard.write_text(render_guard(config, working_context, counters), encoding="utf-8")
         with sample_host() as host_samples:
@@ -1063,9 +1392,9 @@ def benchmark_task(launcher, task_id, task, temp, extension, guidance, developme
             start = time.monotonic()
             try:
                 if development:
-                    returncode = rpc_development(command, work, env, prompts, events)
+                    returncode = rpc_development(command, work, env, prompts, events, auto=auto, pi_timeout=pi_timeout)
                 else:
-                    returncode = run_process(command, work, client_env(runtime), PI_TIMEOUT,
+                    returncode = run_process(command, work, client_env(runtime), pi_timeout,
                                              stdin=subprocess.DEVNULL, stdout=events, stderr=subprocess.DEVNULL).returncode
             except subprocess.TimeoutExpired:
                 timed_out = True
@@ -1077,6 +1406,9 @@ def benchmark_task(launcher, task_id, task, temp, extension, guidance, developme
         events.seek(0)
         context_metrics = ContextMetrics(work)
         metrics, tools, verified = read_metrics(events, stages, context_metrics)
+    if auto is not None:
+        metrics["auto_checks"] = auto.checked
+        metrics["auto_stops"] = auto.stopped
     if working_context is not None:
         metrics.update(read_projection_counts(counters, metrics["turns"]))
     metrics["seconds"] = round(seconds, 3)
@@ -1109,29 +1441,24 @@ def benchmark_task(launcher, task_id, task, temp, extension, guidance, developme
     ):
         result["error"] = "Pi did not produce main.py."
     else:
-        # Ensure hidden verification reads the original sample contents.
-        for name in immutable:
-            fixture = work / name
-            if fixture.is_symlink() or not fixture.is_file() or fixture.read_bytes() != fixtures[name].encode():
-                raise BenchmarkError("An immutable benchmark fixture changed.")
-
-        def run(argv, stdin):
-            try:
-                completed = inspect_program(work, script, argv, stdin, [work / name for name in immutable])
-                if task_id == "browser-report" and completed.returncode == 0:
-                    captured.append(completed.stdout)
-                return completed
-            except subprocess.TimeoutExpired:
-                metrics["program_timeouts"] += 1
-                return subprocess.CompletedProcess(argv, 124, "", "Program timed out.")
-
-        checks = task["check"](run)
+        original_fixtures(work, fixtures, immutable)
+        source = submission_source(script) if auto is not None else None
+        if auto is not None and auto.stopped and source != auto.accepted_source:
+            raise BenchmarkError("The automatically checked submission changed before final validation.")
+        checks = check_submission(task, work, script, immutable, source, captured, metrics,
+                                  browser=task_id == "browser-report")
         result["checks"] = [
             {"name": check["name"], "passed": check["passed"],
              "error": "" if check["passed"] else "Program failed validation."}
             for check in checks
         ]
-        result["passed"] = bool(checks) and all(check["passed"] for check in checks)
+        result["passed"] = checks_passed(checks)
+        if auto is not None and auto.stopped and submission_source(script) != source:
+            result["passed"] = False
+            result["error"] = "The source changed during final validation."
+        if auto is not None and auto.stopped and task_id == "browser-report" and captured != [auto.accepted_stdout]:
+            result["passed"] = False
+            result["error"] = "The browser patch changed during final validation."
     products = safe_artifacts(work, task) if development else {}
     if task_id == "browser-report":
         # Never accept browser changes from an agent-controlled workspace file.
@@ -1154,6 +1481,8 @@ def main():
     parser.add_argument("--suite", choices=("dev", "smoke"), default="dev")
     parser.add_argument("--effort", choices=("low", "high"), default="low")
     parser.add_argument("--artifacts-output", type=Path)
+    parser.add_argument("--pi-timeout", type=int, default=PI_TIMEOUT, help="Seconds per Pi task, up to 600")
+    parser.add_argument("--auto-check", action="store_true", help="Stop classic development after verified readiness")
     parser.add_argument("--bash-broker", type=Path, help=argparse.SUPPRESS)
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument("--extension", type=Path, help="Optional trusted context extension")
@@ -1165,6 +1494,10 @@ def main():
     arguments = parser.parse_args()
     if arguments.guidance and not arguments.extension:
         parser.error("--guidance requires --extension")
+    if not 1 <= arguments.pi_timeout <= PI_TIMEOUT:
+        parser.error("--pi-timeout must be between 1 and 600")
+    if arguments.auto_check and (arguments.suite != "dev" or arguments.extension or arguments.working_context):
+        parser.error("--auto-check requires classic development")
     with benchmark_lock(BENCHMARK_LOCK):
         run_benchmark(arguments)
 
@@ -1180,8 +1513,8 @@ def run_benchmark(arguments):
     guidance = arguments.guidance.resolve(strict=True) if arguments.guidance else None
     working_context = arguments.working_context.resolve(strict=True) if arguments.working_context else None
     harness = "working" if working_context is not None else "classic"
-    if working_context and working_context.name == "working-v2.mjs":
-        harness = "working-v2"
+    if working_context:
+        harness = {"working-v2.mjs": "working-v2", "adaptive-context.mjs": "adaptive"}.get(working_context.name, harness)
     if extension:
         harness = "guided" if guidance else "state"
     launcher = shutil.which("pi-qwen4-remote")
@@ -1202,12 +1535,15 @@ def run_benchmark(arguments):
             "no_session": True, "extension_discovery": False, "sampling": "server defaults",
             "initial_server_paused": initial["paused"], "warmup": "none",
             "cache_policy": "server defaults; no cache reset",
-            "seconds": "wall clock for the Pi process; excludes checks and preflight",
+            "seconds": ("wall clock for Pi, including in-turn readiness checks; excludes final checks and preflight"
+                        if arguments.auto_check else "wall clock for the Pi process; excludes checks and preflight"),
             "refusals": "heuristic based on final assistant text beginning with an explicit refusal",
-            "pi_timeout_seconds": PI_TIMEOUT, "test_timeout_seconds": TEST_TIMEOUT,
+            "pi_timeout_seconds": arguments.pi_timeout, "test_timeout_seconds": TEST_TIMEOUT,
         },
         "tasks": [],
     }
+    if arguments.auto_check:
+        report["settings"]["auto_check"] = True
     output.parent.mkdir(parents=True, exist_ok=True)
     artifacts = {"id": report["id"], "tasks": {}}
     with tempfile.TemporaryDirectory(prefix="pi-context-", dir="/private/tmp") as folder:
@@ -1223,7 +1559,7 @@ def run_benchmark(arguments):
             print(f"Running {task_id}", flush=True)
             result, product = benchmark_task(
                 launcher, task_id, task, scratch, extension, guidance, development, arguments.effort,
-                working_context=working_context,
+                working_context=working_context, auto_check=arguments.auto_check, pi_timeout=arguments.pi_timeout,
             )
             current_size = sum(len(value.encode()) for files in artifacts["tasks"].values() for value in files.values())
             if product and current_size + sum(len(value.encode()) for value in product.values()) <= ARTIFACT_LIMIT:

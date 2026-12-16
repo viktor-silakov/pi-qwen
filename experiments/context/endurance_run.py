@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from run import HARNESS_PROFILES, WORKING_CONTEXT
+from run import HARNESS_PROFILES, PROJECTION_MODULES, WORKING_CONTEXT
 
 
 ROOT = Path(__file__).resolve().parent
@@ -55,10 +55,10 @@ def stage(project, seed, harness):
             shutil.copyfile(PROJECT / name, project / name)
     if harness == "guided":
         shutil.copyfile(ROOT / "guided.ts", root / "guided.ts")
-    if harness == "working-v2":
-        shutil.copyfile(PROJECT / "working-v2.mjs", project / "working-v2.mjs")
-    if harness in ("working", "working-v2"):
-        shutil.copyfile(PROJECT / WORKING_CONTEXT, project / WORKING_CONTEXT)
+    module = PROJECTION_MODULES.get(harness)
+    if module:
+        for name in {WORKING_CONTEXT, module}:
+            shutil.copyfile(PROJECT / name, project / name)
     return root
 
 
