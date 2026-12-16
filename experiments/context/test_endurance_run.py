@@ -16,7 +16,7 @@ import endurance_run
 
 class EnduranceRunTests(unittest.TestCase):
     def test_cli_stages_seeded_copies_and_harness_dependencies_privately(self):
-        for harness in ("classic", "state", "guided", "working"):
+        for harness in ("classic", "state", "guided", "working", "working-v2"):
             with self.subTest(harness=harness):
                 workspace = []
 
@@ -35,13 +35,14 @@ class EnduranceRunTests(unittest.TestCase):
                     self.assertEqual(seeded["TASKS"]["rounds-audit"]["version"], "1.seed7")
                     for name in endurance_run.STATE_FILES:
                         actual = project / name
-                        if harness in ("classic", "working"):
+                        if harness in ("classic", "working", "working-v2"):
                             self.assertFalse(actual.exists())
                         else:
                             self.assertEqual(actual.read_bytes(), (endurance_run.PROJECT / name).read_bytes())
                     self.assertEqual((cwd / "guided.ts").is_file(), harness == "guided")
                     projection = project / endurance_run.WORKING_CONTEXT
-                    if harness == "working":
+                    self.assertEqual((project / "working-v2.mjs").exists(), harness == "working-v2")
+                    if harness in ("working", "working-v2"):
                         self.assertEqual(projection.read_bytes(),
                                          (endurance_run.PROJECT / endurance_run.WORKING_CONTEXT).read_bytes())
                     else:

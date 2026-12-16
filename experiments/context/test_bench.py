@@ -11,9 +11,14 @@ import bench
 class BenchTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required to exercise the generated Pi guard")
     def test_working_guard_projects_without_registering_tools(self):
+        for module in ("working-context.mjs", "working-v2.mjs"):
+            with self.subTest(module=module):
+                self.check_working_guard(module)
+
+    def check_working_guard(self, module):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            projection = Path(bench.__file__).resolve().parents[2] / "working-context.mjs"
+            projection = Path(bench.__file__).resolve().parents[2] / module
             typebox = root / "node_modules" / "typebox"
             typebox.mkdir(parents=True)
             (typebox / "package.json").write_text('{"type":"module","exports":"./index.js"}', encoding="utf-8")
@@ -22,6 +27,8 @@ class BenchTests(unittest.TestCase):
             guard = root / "guard.mjs"
             config = {"files": [], "writable": ["main.py"], "socket": None, "state": False, "effort": "low"}
             guard.write_text(bench.render_guard(config, projection, counters), encoding="utf-8")
+            self.assertFalse((root / "working-context.mjs").exists())
+            self.assertFalse((root / "working-v2.mjs").exists())
             script = """
 import assert from "node:assert/strict";
 import guard from "./guard.mjs";
@@ -38,16 +45,29 @@ const messages = [
   { role: "assistant", stopReason: "stop", content: "The report is ready." },
   { role: "user", content: "Continue." },
 ];
+const workingV2 = process.argv[1] === "working-v2.mjs";
+if (workingV2) {
+  assert.equal(hooks.get("context")({ messages }), undefined);
+  const nextPhase = [...messages.slice(1, -1), { role: "user", content: "One more." }];
+  messages.push(...nextPhase);
+}
 const projected = hooks.get("context")({ messages }).messages;
-assert.equal(projected.length, 3);
-assert.match(projected[1].content[0].text, /read: 1 succeeded/);
+if (workingV2) {
+  assert.deepEqual(projected.slice(0, 4), messages.slice(0, 4));
+  assert.equal(projected.length, 7);
+  assert.match(projected[5].content[0].text, /read: 1 succeeded/);
+} else {
+  assert.equal(projected.length, 3);
+  assert.match(projected[1].content[0].text, /read: 1 succeeded/);
+}
 assert.equal(projected.at(-1), messages.at(-1));
 assert.ok(hooks.has("tool_call"));
 """
-            subprocess.run(["node", "--input-type=module", "-e", script], cwd=root,
+            subprocess.run(["node", "--input-type=module", "-e", script, module], cwd=root,
                            check=True, capture_output=True, timeout=10)
-            self.assertEqual(bench.read_projection_counts(counters, 2),
-                             {"projection_calls": 2, "projection_changes": 1})
+            calls = 3 if module == "working-v2.mjs" else 2
+            self.assertEqual(bench.read_projection_counts(counters, calls),
+                             {"projection_calls": calls, "projection_changes": 1})
 
     def test_projection_counters_reject_inactive_or_inconsistent_hook(self):
         with tempfile.TemporaryDirectory() as directory:

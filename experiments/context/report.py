@@ -197,7 +197,7 @@ def load_run(path):
     comparison_settings = json.loads(json.dumps(settings, sort_keys=True))
     effort_settings = [(key, value) for key, value in comparison_settings.items() if key != 'effort']
     group = [suite, model, fork, context, sorted((task['id'], task['version']) for task in tasks)]
-    seed = ENDURANCE_VERSION.fullmatch(tasks[0]['version']) if len(tasks) == 1 and tasks[0]['id'] == 'rounds-audit' else None
+    seed = ENDURANCE_VERSION.fullmatch(tasks[0]['version']) if len(tasks) == 1 and tasks[0]['id'] in ('rounds-audit', 'browser-report') else None
     return {
         'key': path.name, 'id': str(raw['id']), 'timestamp': timestamp.astimezone(timezone.utc).isoformat(),
         'model': model, 'fork': fork, 'context': context, 'harness': harness,
@@ -249,16 +249,17 @@ def attach_artifact_links(runs, root, output):
 def endurance_pairs(runs):
     groups = {}
     for run in sorted(runs, key=lambda row: (row['timestamp'], row['key'])):
-        if ('endurance_seed' not in run or run['harness'] not in ('classic', 'working')
+        if ('endurance_seed' not in run or run['harness'] not in ('classic', 'working', 'working-v2')
                 or not run['settings'].get('memory') or not run['effort']):
             continue
         key = json.dumps([run['group'], run['pair_id']], sort_keys=True)
-        group = groups.setdefault(key, {'classic': [], 'working': []})
+        group = groups.setdefault(key, {'classic': [], 'working': [], 'working-v2': []})
         group[run['harness']].append(run)
     pairs = [
         {'seed': classic['endurance_seed'], 'classic': classic['key'], 'working': working['key']}
         for matches in groups.values()
-        for classic, working in zip(matches['classic'], matches['working'])
+        for profile in ('working', 'working-v2')
+        for classic, working in zip(matches['classic'], matches[profile])
     ]
     return sorted(pairs, key=lambda pair: pair['seed'])
 
@@ -595,8 +596,8 @@ pre { margin: 4px 0 12px; padding: 8px; background: var(--inset); overflow: auto
     <div class="section-heading"><h2 id="overview-title">Последние запуски</h2></div><div id="suite-overviews" class="overview-grid"></div>
   </section>
   <section class="surface" id="endurance" aria-labelledby="endurance-title" hidden>
-    <div class="section-heading"><h2 id="endurance-title">Endurance · rounds-audit</h2>
-      <p class="muted small">classic → working</p></div>
+    <div class="section-heading"><h2 id="endurance-title">Длинные задачи</h2>
+      <p class="muted small">classic → working / working-v2</p></div>
     <div id="endurance-table" class="scroll"></div>
     <p id="endurance-note" class="muted small series-note"></p>
   </section>
@@ -1009,6 +1010,11 @@ function createTaskDetails(task, previous, baseline, showBash, effortPair) {
   }
   tools.append(toolList.children.length ? toolList : element('p', 'Нет данных', 'small muted'));
   meta.append(checks, tools);
+  if (task.id === 'browser-report') {
+    const first = task.context_metrics?.input_by_turn?.[0];
+    const met = first >= 100000 && first <= 300000;
+    meta.append(element('p', `Первый вход · ${absoluteLabel(first, '')} токенов · ${met ? 'в диапазоне 100–300 тыс.' : 'вне целевого диапазона'}`, 'small'));
+  }
   if (task.stages.length) {
     const stages = element('div');
     stages.append(element('h3', 'Этапы разработки'));
@@ -1042,7 +1048,7 @@ function createTaskDetails(task, previous, baseline, showBash, effortPair) {
   body.append(meta);
   if (task.host) body.append(hostTelemetry(task.host, task.metrics.turns));
   if (task.context_metrics) body.append(contextTelemetry(task.context_metrics, baseline?.context_metrics));
-  const projectionRows = selectedRun.harness === 'working'
+  const projectionRows = ['working', 'working-v2'].includes(selectedRun.harness)
     ? Object.entries(projectionMetrics).filter(([id]) => Object.hasOwn(task.metrics, id))
       .map(([id, name]) => ({id, name, unit: '', direction: ''}))
     : [];
@@ -1161,7 +1167,7 @@ function renderEndurance() {
     const row = body.insertRow();
     const title = element('th', `Seed ${pair.seed}`);
     title.scope = 'row';
-    const conditions = [classic.settings.memory, classic.effort, `контекст ${absoluteLabel(classic.context, '')}`];
+    const conditions = [classic.tasks[0].id, working.harness, classic.settings.memory, classic.effort, `контекст ${absoluteLabel(classic.context, '')}`];
     title.append(element('small', conditions.join(' · '), 'muted'));
     const statuses = [classic, working].map(run => statusLabel(run.status));
     if ([classic, working].some(run => run.status !== 'clean')) {
@@ -1187,14 +1193,16 @@ function renderEndurance() {
     for (const id of ['total_tokens', 'max_input_tokens', 'cache_read', 'input']) {
       const base = classic.metrics[id], value = working.metrics[id];
       const cell = element('td', `${absoluteLabel(base, '')} → ${absoluteLabel(value, '')}`);
-      if (complete && (id === 'total_tokens' || id === 'max_input_tokens') && base > 0 && Number.isFinite(value)) {
-        cell.append(element('small', `Экономия ${absoluteLabel((base - value) / base * 100, '%', signed)}`, 'muted'));
+      if (complete && id !== 'cache_read' && base > 0 && Number.isFinite(value)) {
+        const delta = (value - base) / base * 100;
+        cell.append(element('small', `Δ ${absoluteLabel(delta, '%', signed)}`,
+          delta === 0 ? 'muted' : delta < 0 ? 'better' : 'worse'));
       }
       row.append(cell);
     }
   }
   container.replaceChildren(table);
-  note.textContent = 'Экономия рассчитана относительно classic для пар с полным результатом. Помехи и неизвестный статус измерения ограничивают выводы о времени.';
+  note.textContent = 'Изменения рассчитаны относительно classic для пар с полным результатом. Помехи и неизвестный статус измерения ограничивают выводы о времени.';
 }
 
 function renderOverview() {

@@ -62,25 +62,35 @@ def measured_result(harness="classic", suite="smoke", effort="low"):
 
 class RunTests(unittest.TestCase):
     def test_working_requires_projection_evidence_on_every_task(self):
-        data = benchmark_result("working")
+        for harness in ("working", "working-v2"):
+            with self.subTest(harness=harness):
+                self.check_projection_evidence(harness)
+
+    def check_projection_evidence(self, harness):
+        data = benchmark_result(harness)
         recorded = {"projection_calls": 1, "projection_changes": 0}
         for task in data["tasks"]:
             task["metrics"].update(recorded)
-        self.assertEqual(run.validate_result(data, "working"), data)
+        self.assertEqual(run.validate_result(data, harness), data)
         metrics = data["tasks"][-1]["metrics"]
         for changes in (
             {"projection_calls": 0}, {"projection_changes": 2}, {"turns": 2}, {"projection_calls": True},
         ):
             with self.subTest(changes=changes), self.assertRaisesRegex(run.RunError, "projection counters|metric count"):
                 data["tasks"][-1]["metrics"] = metrics | changes
-                run.validate_result(data, "working")
+                run.validate_result(data, harness)
         for key in recorded:
             with self.subTest(missing=key), self.assertRaisesRegex(run.RunError, "projection counters"):
                 data["tasks"][-1]["metrics"] = {field: value for field, value in metrics.items() if field != key}
-                run.validate_result(data, "working")
+                run.validate_result(data, harness)
 
-    def test_working_transport_uploads_only_the_projection_module(self):
-        data = benchmark_result("working")
+    def test_working_transport_uploads_projection_modules(self):
+        for harness in ("working", "working-v2"):
+            with self.subTest(harness=harness):
+                self.check_working_transport(harness)
+
+    def check_working_transport(self, harness):
+        data = benchmark_result(harness)
         for task in data["tasks"]:
             task["metrics"].update(projection_calls=1, projection_changes=0)
         calls = []
@@ -94,19 +104,23 @@ class RunTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, patch.object(run, "PROJECT", Path(directory)):
             with patch.object(run, "_execute") as remote, self.assertRaisesRegex(run.RunError, "extension is missing"):
-                run.measure("devbox", "working", "smoke")
+                run.measure("devbox", harness, "smoke")
             remote.assert_not_called()
             module = Path(directory) / run.WORKING_CONTEXT
             module.write_text("export const projectWorking = messages => messages;\n", encoding="utf-8")
+            module_name = run.WORKING_CONTEXT
+            if harness == "working-v2":
+                module_name = "working-v2.mjs"
+                (Path(directory) / module_name).touch()
             with patch.object(run, "_execute", side_effect=execute):
-                result, products = run.measure("devbox", "working", "smoke")
+                result, products = run.measure("devbox", harness, "smoke")
         self.assertEqual(result["tasks"], data["tasks"])
         self.assertEqual(products, {})
         uploads = [call for call in calls if call[1] == "cp" and ":" in call[-1]]
-        self.assertEqual({Path(call[2]).name for call in uploads}, {"bench.py", "tasks.py", run.WORKING_CONTEXT})
+        self.assertEqual({Path(call[2]).name for call in uploads}, {"bench.py", "tasks.py", run.WORKING_CONTEXT, module_name})
         self.assertIn(str(module), [call[2] for call in uploads])
         command = next(call[-1] for call in calls if "--output result.json" in call[-1])
-        self.assertIn("--working-context working-context.mjs", command)
+        self.assertIn(f"--working-context {module_name}", command)
         self.assertNotIn("--extension", command)
         self.assertNotIn("--guidance", command)
 

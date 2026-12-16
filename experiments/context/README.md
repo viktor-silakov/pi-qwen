@@ -1,6 +1,6 @@
 # Pi context benchmark
 
-Compare the classic harness with the experimental `state`, `guided`, and `working` harnesses on the
+Compare the classic harness with the experimental `state`, `guided`, `working`, and `working-v2` harnesses on the
 same Qwen model (`qwen4:35b-a3b-nvfp4`, served as `local/qwen4`), task versions,
 and inference settings.
 
@@ -164,3 +164,31 @@ started streaming before the task began is outside this count.
   A state or guided run can finish without taking a checkpoint.
 
 Run the local suite with `python3 -m unittest discover -s . -v`.
+
+## Stable prefix and large inputs
+
+The `working-v2` extension leaves the first completed phase intact if its
+messages after the first user request fit in 64 KiB of serialized UTF-8.
+An oversized trace uses the same validation and summary as `working`.
+The initial user request does not count against this budget. Subsequent
+completed phases are summarized independently, so an edit reminder stays
+with its original phase. The live phase and the stored session stay intact.
+The byte budget controls projection, not the model's token window.
+
+Use the same seed and effort for every profile. Start with a warm, idle
+gateway. Before each run, check three consecutive host samples. Set the
+memory argument to the configured gateway budget. This probe never changes it.
+
+```sh
+python3 quiet.py --tunnel devbox --memory 24G --timeout 90 &&
+  python3 endurance_run.py --tunnel devbox --harness working-v2 --seed 3 --effort low
+```
+
+Compare with `classic` and `working` in the [endurance workload](endurance.md).
+The [browser workload](browser_workload.md) uses source from this checkout
+to exercise 100,000–300,000 input tokens. Keep the tree unchanged while
+collecting a comparison. The report uses the workload hash to separate
+different inputs. Use the first measured input to check the target.
+Inspect uncached input, cache reads, output and acceptance separately.
+Treat preflight as a scheduling aid. A busy interval during the run still
+excludes it from clean timing comparisons.

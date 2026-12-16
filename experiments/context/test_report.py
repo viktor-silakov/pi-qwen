@@ -66,13 +66,18 @@ class ContextReportTests(unittest.TestCase):
                 load('l-working-context', 'working', 9, context=8192),
                 load('m-working-version', 'working', 9, version='2'),
                 load('n-working-extra-task', 'working', 9, extra_task=True),
+                load('p-working-v2', 'working-v2', 0),
+                load('q-working-v2', 'working-v2', 2),
+                load('r-working-v2-context', 'working-v2', 9, context=8192),
                 load('o-working-wrong-pair', 'working', 9, pair_id='another'),
             ]
-        self.assertNotIn('endurance_seed', runs[-2])
+        self.assertNotIn('endurance_seed', next(run for run in runs if run['id'] == 'n-working-extra-task'))
         self.assertEqual(report.endurance_pairs(list(reversed(runs))), [
             {'seed': 0, 'classic': 'b-classic.json', 'working': 'd-working.json'},
             {'seed': 0, 'classic': 'c-classic.json', 'working': 'e-working.json'},
+            {'seed': 0, 'classic': 'b-classic.json', 'working': 'p-working-v2.json'},
             {'seed': 2, 'classic': 'a-classic.json', 'working': 'f-working.json'},
+            {'seed': 2, 'classic': 'a-classic.json', 'working': 'q-working-v2.json'},
         ])
         encoded = re.search(r'id="report-data">(.*)</script>', report.build_report(runs, [])).group(1)
         self.assertEqual(json.loads(encoded)['endurance_pairs'], report.endurance_pairs(runs))

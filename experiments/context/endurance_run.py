@@ -55,7 +55,9 @@ def stage(project, seed, harness):
             shutil.copyfile(PROJECT / name, project / name)
     if harness == "guided":
         shutil.copyfile(ROOT / "guided.ts", root / "guided.ts")
-    if harness == "working":
+    if harness == "working-v2":
+        shutil.copyfile(PROJECT / "working-v2.mjs", project / "working-v2.mjs")
+    if harness in ("working", "working-v2"):
         shutil.copyfile(PROJECT / WORKING_CONTEXT, project / WORKING_CONTEXT)
     return root
 

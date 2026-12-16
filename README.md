@@ -195,6 +195,14 @@ batches. It keeps user requests and the current turn intact while carrying
 forward tool evidence and short assistant handoffs from completed steps. It
 leaves the stored transcript intact.
 
+For a stable prefix across completed phases, select the second experimental
+profile instead. It preserves the initial tool trace up to 64 KiB and keeps
+each later handoff fixed. Only enable one projection at a time.
+
+```sh
+pi-qwen4 -- -e "$PWD/working-v2.ts"
+```
+
 Lower context cost on long phases is a hypothesis to test. The projection
 can change cached prefixes and increase uncached input tokens. Classic
 remains the default. [Benchmark instructions](experiments/context/README.md)

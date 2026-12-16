@@ -25,7 +25,7 @@ PROJECT = ROOT.parents[1]
 FAILED = PROJECT / ".state" / "failed"
 CONTEXT = 1_048_576
 SUITES = ("dev", "smoke")
-HARNESS_PROFILES = ("classic", "state", "guided", "working")
+HARNESS_PROFILES = ("classic", "state", "guided", "working", "working-v2")
 WORKING_CONTEXT = "working-context.mjs"
 MAX_RESULT_BYTES = 256 * 1024
 MAX_ARTIFACT_FILE_BYTES = 128 * 1024
@@ -249,7 +249,7 @@ def validate_result(result, harness, suite="smoke", effort=None):
                 _require(type(value) in (int, float) and 0 <= value < math.inf, "metric seconds")
             else:
                 _require(type(value) is int and value >= 0, "metric count")
-        if harness == "working":
+        if harness in ("working", "working-v2"):
             calls = metrics.get("projection_calls")
             changes = metrics.get("projection_changes")
             _require(calls is not None and changes is not None and
@@ -381,7 +381,12 @@ def _read_artifacts(path, result):
                      and all(_matches(part, IDENTIFIER) for part in relative.parts)
                      and relative.suffix in ARTIFACT_SUFFIXES, "artifact filename")
             _require(isinstance(content, str) and not CONTROL_BYTES.search(content), "artifact text")
-            if name not in descriptor["writable"]:
+            if (slug, name) == ("browser-report", "browser-patches.json"):
+                try:
+                    _require(isinstance(json.loads(content), list), "browser patches")
+                except (ValueError, RecursionError):
+                    raise RunError("Invalid browser patches.") from None
+            elif name not in descriptor["writable"]:
                 _require(content == descriptor["files"].get(name), "artifact fixture")
             try:
                 payload = content.encode("utf-8")
@@ -456,7 +461,7 @@ def measure(tunnel, harness, suite, effort="low"):
     if harness not in HARNESS_PROFILES:
         raise RunError("Unknown benchmark harness.")
     working_context = PROJECT / WORKING_CONTEXT
-    if harness == "working" and not working_context.is_file():
+    if harness in ("working", "working-v2") and not working_context.is_file():
         raise RunError("The working-context.mjs extension is missing.")
     remote_path = f"/tmp/pi-qwen-context-{uuid4().hex}"
     remote = f"{tunnel}:{remote_path}"
@@ -474,9 +479,13 @@ def measure(tunnel, harness, suite, effort="low"):
         if harness == "guided":
             uploads["guided.ts"] = ROOT / "guided.ts"
             arguments.extend(("--guidance", "guided.ts"))
-        if harness == "working":
+        if harness in ("working", "working-v2"):
             uploads[WORKING_CONTEXT] = working_context
-            arguments.extend(("--working-context", WORKING_CONTEXT))
+            module = WORKING_CONTEXT
+            if harness == "working-v2":
+                module = "working-v2.mjs"
+                uploads[module] = PROJECT / module
+            arguments.extend(("--working-context", module))
         for name, source in uploads.items():
             _execute(["vsterm", "cp", str(source), f"{remote}/{name}"], f"Uploading {name}")
         command = f"cd {shlex.quote(remote_path)} && {shlex.join(arguments)}"

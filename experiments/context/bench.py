@@ -999,7 +999,16 @@ def render_guard(config, working_context=None, counters=None):
     if working_context is None:
         return source
     hook = WORKING_CONTEXT_HOOK.replace("COUNTER_FILE", json.dumps(str(counters)))
-    return working_context.read_text(encoding="utf-8") + "\n" + source.replace(
+    module = working_context.read_text(encoding="utf-8")
+    if working_context.name == "working-v2.mjs":
+        # The sandbox permits loading just the generated extension.
+        dependency = working_context.with_name("working-context.mjs").read_text(encoding="utf-8")
+        first, _, body = module.partition("\n")
+        if first.strip() != 'import { projectWorking } from "./working-context.mjs";':
+            raise BenchmarkError("The working context hook failed in Pi.")
+        module = dependency + "\n" + body
+        hook = hook.replace("projectWorking(", "projectWorkingV2(")
+    return module + "\n" + source.replace(
         "  const cwd =", hook + "  const cwd =", 1,
     )
 
@@ -1079,6 +1088,7 @@ def benchmark_task(launcher, task_id, task, temp, extension, guidance, developme
               "context_metrics": context_metrics.summarize(), "error": ""}
     if development:
         result["stages"] = stages
+    captured = []
     if timed_out:
         metrics["timeouts"] += 1
         result["error"] = "Pi timed out."
@@ -1107,7 +1117,10 @@ def benchmark_task(launcher, task_id, task, temp, extension, guidance, developme
 
         def run(argv, stdin):
             try:
-                return inspect_program(work, script, argv, stdin, [work / name for name in immutable])
+                completed = inspect_program(work, script, argv, stdin, [work / name for name in immutable])
+                if task_id == "browser-report" and completed.returncode == 0:
+                    captured.append(completed.stdout)
+                return completed
             except subprocess.TimeoutExpired:
                 metrics["program_timeouts"] += 1
                 return subprocess.CompletedProcess(argv, 124, "", "Program timed out.")
@@ -1119,7 +1132,13 @@ def benchmark_task(launcher, task_id, task, temp, extension, guidance, developme
             for check in checks
         ]
         result["passed"] = bool(checks) and all(check["passed"] for check in checks)
-    return result, safe_artifacts(work, task) if development else {}
+    products = safe_artifacts(work, task) if development else {}
+    if task_id == "browser-report":
+        # Never accept browser changes from an agent-controlled workspace file.
+        products.pop("browser-patches.json", None)
+        if result["passed"] and len(captured) == 1 and "main.py" in products:
+            products["browser-patches.json"] = captured[0]
+    return result, products
 
 
 def save_report(output, report):
@@ -1161,6 +1180,8 @@ def run_benchmark(arguments):
     guidance = arguments.guidance.resolve(strict=True) if arguments.guidance else None
     working_context = arguments.working_context.resolve(strict=True) if arguments.working_context else None
     harness = "working" if working_context is not None else "classic"
+    if working_context and working_context.name == "working-v2.mjs":
+        harness = "working-v2"
     if extension:
         harness = "guided" if guidance else "state"
     launcher = shutil.which("pi-qwen4-remote")
