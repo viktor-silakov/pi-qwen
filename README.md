@@ -153,3 +153,48 @@ git config core.hooksPath .githooks
 
 The hooks replace what they can and block the rest; CI runs the same check.
 See "Sensitive data" in [AGENTS.md](AGENTS.md).
+
+## Experimental step checkpoints
+
+Pass the extension explicitly to Pi. Keep both extension files together in the
+checkout on the machine running Pi. Omit `-e` and its path for the normal mode.
+
+```sh
+# From this checkout, before changing to the target project
+export STEP_EXTENSION="$PWD/step-state.ts"
+pi-qwen4 -- -e "$STEP_EXTENSION"
+pi-qwen4-remote --vsterm devbox -- -e "$STEP_EXTENSION"
+```
+
+Ask Pi to "call step_state alone after investigation, before implementing,
+and retain the failing test, constraints and file references". Each successful
+standalone call replaces earlier assistant/tool messages in that user turn
+for future model requests. The snapshot has four fields (done, evidence,
+pending, next), each limited to 1200 characters. The transcript remains in
+Pi's session, subject to normal Pi compaction and persistence settings.
+User messages and later tool results remain visible. Custom messages can
+prevent pruning. Parallel or failed checkpoints do not trigger pruning.
+
+Checkpoints are voluntary and model-authored. Verify claims against the
+files and tests. A snapshot may omit facts, invalidate cached prefixes or
+cost more than replaying a short task. This is neither a hard context limit
+nor a persistent task database. Use a new session for unrelated tasks.
+
+Run `node --test tests/step-context.test.mjs` to check projection and validation.
+
+## Experimental working context
+
+Enable this optional Pi extension from the checkout root.
+
+```sh
+pi-qwen4 -- -e "$PWD/working-context.ts"
+```
+
+Use it for work you advance in separate user requests with completed tool
+batches. It keeps user requests and the current turn intact while carrying
+forward tool evidence and short assistant handoffs from completed steps. It
+leaves the stored transcript intact.
+
+Lower context cost on long phases is a hypothesis to test. The projection
+can change cached prefixes and increase uncached input tokens. Classic
+remains the default. [Benchmark instructions](experiments/context/README.md)
