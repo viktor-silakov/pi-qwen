@@ -56,3 +56,14 @@ gateway accounting, no model errors and no timeouts. Never use these data
 to claim a speedup or to fill a missing clean timing round. Agreement of
 counts cannot establish which client issued each request. This secondary
 analysis was added after eight complete rounds with zero clean timing pairs.
+
+## Exploratory interpretation added after the first two long pairs
+
+The six-phase CLI exercise has its own report. Pair the same fixture seed
+and inference settings. Recheck the delivered products on a seed outside
+the measurement set. Report the total input, uncached input, cache reads,
+output, maximum input and acceptance separately. A sustained reduction in
+token volume on the long exercise can justify preserving an opt-in research
+profile for replication. It cannot promote that profile as the default or
+override a failed seven-task comparison. Estimates from host-contended runs
+do not justify a timing claim.

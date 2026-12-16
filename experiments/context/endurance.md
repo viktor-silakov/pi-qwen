@@ -40,11 +40,12 @@ place of `devbox`.
 
 ```sh
 python3 experiments/context/endurance_run.py --tunnel devbox --seed 0 --effort low --harness classic
+python3 experiments/context/endurance_run.py --tunnel devbox --seed 0 --effort low --harness working
 ```
 
 Each invocation performs one measurement. The default seed is 0, effort is
 `low`, and harness is `classic`. Select another seed from 0 through 99,
-effort `high`, or harness `state` or `guided` with the same options. Compare
+effort `high`, or a harness from `state`, `guided`, and `working`. Compare
 harnesses within the same seed before combining evidence.
 
 The runner stages a private copy of the benchmark with the seeded workload
@@ -70,8 +71,8 @@ python3 -m unittest -v
 ## Validation block
 
 Budget 5–10 minutes for a complete six-phase run under the existing
-600-second Pi limit. This is a scheduling target pending an actual pilot.
-A 30–60 minute block fits six runs. For classic and two finalists, use two
+600-second Pi limit. Allow extra time for preflight and verification.
+A 30–60 minute block can fit six runs. For classic and two finalists, use two
 seeds and reverse the harness order on the second seed. For classic and one
 finalist, use three seeds and alternate which harness runs first. Keep model,
 effort, host policy, and task version matched within each comparison.
