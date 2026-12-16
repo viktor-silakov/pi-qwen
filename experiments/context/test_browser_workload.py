@@ -15,7 +15,8 @@ class BrowserWorkloadTests(unittest.TestCase):
         scope = {}
         exec(compile(workload.task_source(17), "<generated dev tasks>", "exec"), scope)
         task = scope["TASKS"]["browser-report"]
-        self.assertEqual(task["version"], "1.seed17")
+        self.assertEqual(task["version"], "2.seed17")
+        self.assertIn("initial URL without a fragment", task["followups"][-1])
         self.assertEqual(task["writable"], ("main.py",))
         self.assertEqual(len(task["followups"]), 2)
         self.assertGreater(len(task["prompt"].encode()), 500_000)

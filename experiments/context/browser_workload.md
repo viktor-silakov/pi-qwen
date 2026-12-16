@@ -61,3 +61,7 @@ for comparisons. Results with no input are kept separately in
 `.state/browser/failed`. A nonzero exit can mean a failed feature check or
 a first input outside 100,000–300,000 tokens. Read the stored measurement
 before retrying. The elapsed model time excludes browser verification.
+
+Version 2 spells out the existing browser check for returning to the initial
+URL without a fragment. The browser assertions are unchanged. Keep version 1
+results separate, since that instruction was implicit in the first prompt set.

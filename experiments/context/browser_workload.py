@@ -73,7 +73,9 @@ Add a link in every task's expanded body with accessible name "Ссылка на
 and the matching run/task fragment. Clicking it must select and expand that
 task, focus its summary, and add a history entry. A fresh page load with a
 valid fragment, and browser Back or Forward to one, must open the correct
-run. For a known task, open its details and focus its summary. For an absent
+run. When Back returns to the initial URL without a fragment, restore the
+original selection. Forward must then reopen the selected run and task in
+order. For a known task, open its details and focus its summary. For an absent
 task, show the run and focus the run heading. An unknown or malformed run
 fragment must leave a usable default view without throwing. A target hidden
 by active filters must become visible by clearing those filters. A target
@@ -164,7 +166,7 @@ def task_source(seed):
     implementation = "\n\n".join(inspect.getsource(function)
                                   for function in (_validate_patches, _check_run))
     task = {"prompt": case["prompts"][0], "followups": case["prompts"][1:],
-            "version": f"1.seed{seed}", "files": case["files"],
+            "version": f"2.seed{seed}", "files": case["files"],
             "artifacts": ("main.py", PATCH_FILE), "writable": ("main.py",)}
     return (f"import json\n\nLIMIT = {LIMIT}\nCHECK_NAME = {CHECK_NAME!r}\n"
             f"TEMPLATE = {report.PAGE!r}\n\n{implementation}\n\n"
