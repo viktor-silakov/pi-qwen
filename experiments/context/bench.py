@@ -1171,11 +1171,29 @@ class AutoCheck:
         temporary.replace(reply)
 
 
-def rpc_development(command, work, env, prompts, events, *, auto=None, pi_timeout=PI_TIMEOUT):
+def send_rpc_prompt(stdin, request, deadline, command, timeout):
+    data = memoryview(json.dumps(request).encode() + b"\n")
+    with selectors.DefaultSelector() as writable:
+        writable.register(stdin, selectors.EVENT_WRITE)
+        while data:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not writable.select(remaining):
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                data = data[os.write(stdin.fileno(), data):]
+            except BlockingIOError:
+                continue
+            except BrokenPipeError:
+                raise BenchmarkError("Pi closed its prompt input.") from None
+
+
+def rpc_development(command, work, env, prompts, events, *, auto=None, pi_timeout=PI_TIMEOUT, long_prompt=False):
     deadline = time.monotonic() + pi_timeout
     with subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE if auto is not None else subprocess.DEVNULL,
                           start_new_session=True) as child, selectors.DefaultSelector() as selector:
+        if long_prompt:
+            os.set_blocking(child.stdin.fileno(), False)
         final_phase = False
         edited = False
         final_bash = False
@@ -1222,7 +1240,12 @@ def rpc_development(command, work, env, prompts, events, *, auto=None, pi_timeou
                             elif name == "bash":
                                 details = (event.get("result") or {}).get("details") or {}
                                 final_bash = final_phase and details.get("benchmarkBash") is True and details.get("exitCode") == 0
-                        events.write(line + "\n")
+                        # A long agent_end event can include the initial log again.
+                        message = event.get("message")
+                        if long_prompt and event_type == "agent_end":
+                            events.write('{"type":"agent_end"}\n')
+                        elif not (long_prompt and isinstance(message, dict) and message.get("role") == "user"):
+                            events.write(line + "\n")
                         if event_type == kind and (request_id is None or event.get("id") == request_id):
                             return event
                 if not selector.get_map():
@@ -1258,8 +1281,11 @@ def rpc_development(command, work, env, prompts, events, *, auto=None, pi_timeou
                     auto.ready.touch(exist_ok=False)
                 events.write(json.dumps({"type": "benchmark_stage", "name": request_id}) + "\n")
                 request = {"id": request_id, "type": "prompt", "message": prompt}
-                child.stdin.write(json.dumps(request).encode() + b"\n")
-                child.stdin.flush()
+                if long_prompt:
+                    send_rpc_prompt(child.stdin, request, deadline, command, pi_timeout)
+                else:
+                    child.stdin.write(json.dumps(request).encode() + b"\n")
+                    child.stdin.flush()
                 response = wait_event("response", request_id)
                 if not response.get("success"):
                     raise BenchmarkError("Pi rejected a development phase.")
@@ -1392,7 +1418,9 @@ def benchmark_task(launcher, task_id, task, temp, extension, guidance, developme
             start = time.monotonic()
             try:
                 if development:
-                    returncode = rpc_development(command, work, env, prompts, events, auto=auto, pi_timeout=pi_timeout)
+                    options = {"long_prompt": True} if task.get("long_prompt_bytes") else {}
+                    returncode = rpc_development(command, work, env, prompts, events, auto=auto,
+                                                 pi_timeout=pi_timeout, **options)
                 else:
                     returncode = run_process(command, work, client_env(runtime), pi_timeout,
                                              stdin=subprocess.DEVNULL, stdout=events, stderr=subprocess.DEVNULL).returncode

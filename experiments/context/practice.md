@@ -80,3 +80,6 @@ first, then compare the full elapsed time per accepted task. Keep failures
 and repair attempts in the cost. Use token counts to investigate changes.
 Auto applies only to benchmark tasks that supply a trusted verifier. It
 does not end regular interactive Pi sessions.
+
+Use the [long-context incident triage](long_workload.md) exercise to measure
+100k–300k first inputs with the separate `--suite long` option.
