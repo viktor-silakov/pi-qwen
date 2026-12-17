@@ -113,6 +113,9 @@ def source_for(suite, seed, *, long_rows=None):
         rows = rows_for(seed, long_rows)
         source = (run.ROOT / "long_workload.py").read_text(encoding="utf-8")
         return source + f"\nTASKS = tasks_for_seed({seed}, {rows})\n"
+    if suite == "retention":
+        source = (run.ROOT / "retention.py").read_text(encoding="utf-8")
+        return source + f"\nTASKS = tasks_for_seed({seed})\n"
     raise ValueError("Unsupported workload")
 
 
@@ -192,7 +195,7 @@ def execute(args, output, label, prepare=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tunnel", required=True)
-    parser.add_argument("--suite", choices=("maintenance", "feedback", "endurance", "long"), required=True)
+    parser.add_argument("--suite", choices=("maintenance", "feedback", "endurance", "long", "retention"), required=True)
     parser.add_argument("--harness", choices=HARNESSES, default=run.DEFAULT_DEV_PROFILE)
     parser.add_argument("--effort", choices=("low", "high"), default="low")
     parser.add_argument("--seed", type=int, choices=range(100), metavar="0..99", default=0)

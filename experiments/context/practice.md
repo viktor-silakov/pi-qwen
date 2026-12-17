@@ -83,3 +83,6 @@ does not end regular interactive Pi sessions.
 
 Use the [long-context incident triage](long_workload.md) exercise to measure
 100k–300k first inputs with the separate `--suite long` option.
+
+Use the [delivery-ledger retention exercise](retention.md) to check whether
+early requirements survive later changes with `--suite retention`.
