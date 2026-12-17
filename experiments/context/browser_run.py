@@ -54,7 +54,8 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tunnel", required=True)
-    parser.add_argument("--harness", choices=("classic", "working", "working-v2"), default="classic")
+    parser.add_argument("--harness", choices=("classic", "working", "working-v2", "adaptive", run.DEFAULT_DEV_PROFILE),
+                        default=run.DEFAULT_DEV_PROFILE)
     parser.add_argument("--effort", choices=("low", "high"), default="low")
     parser.add_argument("--seed", type=int, choices=range(100), metavar="0..99", default=0)
     args = parser.parse_args()
@@ -80,7 +81,7 @@ sys.path[:0] = [str(Path.cwd()), root]
 import run
 import browser_workload
 from browser_run import finish
-result, products = run.measure(tunnel, harness, "dev", effort)
+result, products = run.measure_profile(tunnel, harness, "dev", effort)
 source = Path("dev_tasks.py").read_text(encoding="utf-8")
 sys.exit(finish(result, products, int(seed), source, browser_workload.verify_patches, Path(output)))
 """

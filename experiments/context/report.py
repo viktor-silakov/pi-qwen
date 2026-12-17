@@ -196,6 +196,11 @@ def load_run(path):
     round_id = raw.get('round_id')
     comparison_settings = json.loads(json.dumps(settings, sort_keys=True))
     effort_settings = [(key, value) for key, value in comparison_settings.items() if key != 'effort']
+    # Only normalize the two documented timing descriptions for the Auto treatment.
+    if harness in ("auto", "adaptive-auto") and comparison_settings.get("auto_check") is True:
+        del comparison_settings["auto_check"]
+        if comparison_settings.get("seconds") == "wall clock for Pi, including in-turn readiness checks; excludes final checks and preflight":
+            comparison_settings["seconds"] = "wall clock for the Pi process; excludes checks and preflight"
     group = [suite, model, fork, context, sorted((task['id'], task['version']) for task in tasks)]
     seed = ENDURANCE_VERSION.fullmatch(tasks[0]['version']) if len(tasks) == 1 and tasks[0]['id'] in ('rounds-audit', 'browser-report') else None
     return {
@@ -247,18 +252,19 @@ def attach_artifact_links(runs, root, output):
 
 
 def endurance_pairs(runs):
+    profiles = ('classic', 'working', 'working-v2', 'adaptive', 'auto', 'adaptive-auto')
     groups = {}
     for run in sorted(runs, key=lambda row: (row['timestamp'], row['key'])):
-        if ('endurance_seed' not in run or run['harness'] not in ('classic', 'working', 'working-v2')
+        if ('endurance_seed' not in run or run['harness'] not in profiles
                 or not run['settings'].get('memory') or not run['effort']):
             continue
         key = json.dumps([run['group'], run['pair_id']], sort_keys=True)
-        group = groups.setdefault(key, {'classic': [], 'working': [], 'working-v2': []})
+        group = groups.setdefault(key, {name: [] for name in profiles})
         group[run['harness']].append(run)
     pairs = [
         {'seed': classic['endurance_seed'], 'classic': classic['key'], 'working': working['key']}
         for matches in groups.values()
-        for profile in ('working', 'working-v2')
+        for profile in profiles[1:]
         for classic, working in zip(matches['classic'], matches[profile])
     ]
     return sorted(pairs, key=lambda pair: pair['seed'])
@@ -597,7 +603,7 @@ pre { margin: 4px 0 12px; padding: 8px; background: var(--inset); overflow: auto
   </section>
   <section class="surface" id="endurance" aria-labelledby="endurance-title" hidden>
     <div class="section-heading"><h2 id="endurance-title">Длинные задачи</h2>
-      <p class="muted small">classic → working / working-v2</p></div>
+      <p class="muted small">Classic → другие режимы</p></div>
     <div id="endurance-table" class="scroll"></div>
     <p id="endurance-note" class="muted small series-note"></p>
   </section>
@@ -761,11 +767,12 @@ function filteredRuns() {
 function references(run) {
   const related = runs.filter(candidate => isComparable(run, candidate));
   const previous = related[related.indexOf(run) - 1];
-  const initial = related.find(candidate => candidate.harness.toLowerCase() === 'classic');
+  const initial = related.find(candidate => candidate.harness === 'adaptive-auto')
+    ?? related.find(candidate => candidate.harness.toLowerCase() === 'classic');
   const preferred = selectedByGroup.get(groupKey(run)) ?? initial?.key ?? '';
   const baseline = byId('baseline');
   fillOptions(baseline, [
-    ['', initial ? 'Без базового запуска' : 'Нет сопоставимого запуска classic'],
+    ['', initial ? 'Без базового запуска' : 'Нет сопоставимой базы'],
     ...related.map(candidate => [candidate.key, `${candidate === initial ? 'Первый · ' : ''}${controlRunLabel(candidate)}`]),
   ], preferred);
   baseline.title = comparisonReason;
@@ -1048,7 +1055,7 @@ function createTaskDetails(task, previous, baseline, showBash, effortPair) {
   body.append(meta);
   if (task.host) body.append(hostTelemetry(task.host, task.metrics.turns));
   if (task.context_metrics) body.append(contextTelemetry(task.context_metrics, baseline?.context_metrics));
-  const projectionRows = ['working', 'working-v2'].includes(selectedRun.harness)
+  const projectionRows = ['working', 'working-v2', 'adaptive', 'adaptive-auto'].includes(selectedRun.harness)
     ? Object.entries(projectionMetrics).filter(([id]) => Object.hasOwn(task.metrics, id))
       .map(([id, name]) => ({id, name, unit: '', direction: ''}))
     : [];
@@ -1154,7 +1161,7 @@ function renderEndurance() {
     return;
   }
   const table = element('table', undefined, 'endurance-table');
-  table.setAttribute('aria-label', 'Сравнение endurance classic → working');
+  table.setAttribute('aria-label', 'Сравнение endurance с Classic');
   const header = table.createTHead().insertRow();
   for (const name of ['Seed и условия', 'Проверки', 'Токены всего', 'Пиковый вход', 'Из кэша', 'Вход без кэша']) {
     const heading = element('th', name);
@@ -1357,7 +1364,7 @@ function renderSeries() {
   for (const [title, explanation] of [
     ['Режим'], ['n', 'Число полных раундов выборки с этой метрикой'], ['Задачи'], ['Проверки'],
     ['Медиана'], ['SD', 'Выборочное стандартное отклонение'], ['CV', 'Коэффициент вариации'],
-    ['95% ДИ среднего', 'Интервал Стьюдента для среднего с нижней границей не меньше нуля'], ['К classic'],
+    ['95% ДИ среднего', 'Интервал Стьюдента для среднего с нижней границей не меньше нуля'], ['К базе'],
   ]) {
     const cell = element('th', title);
     cell.scope = 'col';
@@ -1378,7 +1385,8 @@ function renderSeries() {
     const values = variant.metrics[id];
     const sample = values.n === variant.rounds ? `${values.n}` : `${values.n} / ${variant.rounds}`;
     const ci = values.ci ? values.ci.map(value => absoluteLabel(value, '')).join(' … ') : '—';
-    const classic = cohort.variants.find(candidate => candidate.harness === 'classic' && candidate.effort === variant.effort);
+    const peers = cohort.variants.filter(candidate => candidate.effort === variant.effort);
+    const classic = peers.find(candidate => candidate.harness === 'adaptive-auto') ?? peers.find(candidate => candidate.harness === 'classic');
     const comparison = variant === classic ? element('td', 'База', 'muted')
       : deltaCell(values.median, classic?.metrics[id].median, {unit, direction});
     row.append(name, element('td', sample), element('td', score), element('td', checks),
@@ -1389,7 +1397,7 @@ function renderSeries() {
   const explanation = [];
   if (byGateway) explanation.push('Оценка качества и токенов по точному совпадению ответов шлюза и ходов модели. Допускаются предупреждения о давлении на память.');
   const rankingLabel = rankingMetric === id ? 'медиане метрики' : 'медиане общего числа токенов';
-  explanation.push(`Порядок по доле пройденных задач, доле проверок и ${rankingLabel}. База classic с тем же effort.`);
+  explanation.push(`Порядок по доле пройденных задач, доле проверок и ${rankingLabel}. База Adaptive + Auto с тем же effort, при отсутствии — Classic.`);
   if (inferredChecks) explanation.push('* Число ожидаемых проверок взято по максимуму для каждой задачи среди раундов этой выборки с теми же настройками.');
   if (id === 'replay_input_tokens') explanation.push(replayNote);
   note.textContent = explanation.join(' ');

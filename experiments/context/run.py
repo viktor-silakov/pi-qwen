@@ -25,6 +25,7 @@ PROJECT = ROOT.parents[1]
 FAILED = PROJECT / ".state" / "failed"
 CONTEXT = 1_048_576
 SUITES = ("dev", "smoke")
+DEFAULT_DEV_PROFILE = "adaptive-auto"
 WORKING_CONTEXT = "working-context.mjs"
 PROJECTION_MODULES = {
     "working": WORKING_CONTEXT,
@@ -602,12 +603,28 @@ def _measurements(suites, effort, repeat):
                 yield suite, level, metadata
 
 
+def measure_profile(tunnel, profile, suite, effort, *, auto_check=False):
+    if profile is None:
+        profile = DEFAULT_DEV_PROFILE if suite == "dev" and not auto_check else "classic"
+    elif profile == DEFAULT_DEV_PROFILE and suite == "smoke":
+        profile = "classic"
+    harness = "adaptive" if profile == DEFAULT_DEV_PROFILE else profile
+    auto_check = auto_check or profile == DEFAULT_DEV_PROFILE
+    kwargs = {"auto_check": True} if auto_check else {}
+    result, products = measure(tunnel, harness, suite, effort, **kwargs)
+    if auto_check:
+        result["harness"] = DEFAULT_DEV_PROFILE if harness == "adaptive" else "auto"
+    return result, products
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tunnel", required=True, help="VS Term tunnel name")
     parser.add_argument("--repeat", type=int, default=1, help="number of rounds with the selected suites and efforts")
-    parser.add_argument("--harness", choices=HARNESS_PROFILES, default="classic")
-    parser.add_argument("--auto-check", action="store_true", help="Stop classic development after verified readiness")
+    parser.add_argument("--harness", choices=(*HARNESS_PROFILES, DEFAULT_DEV_PROFILE),
+                        help="Defaults to adaptive-auto for dev and classic for smoke")
+    parser.add_argument("--auto-check", action="store_true",
+                        help="Stop after verified readiness in development (classic if no harness is selected)")
     parser.add_argument("--suite", choices=(*SUITES, "all"), default="dev", help="task suite (default: dev)")
     parser.add_argument("--effort", choices=("low", "high", "both"), default="low")
     parser.add_argument("--history", type=Path, default=ROOT / "history")
@@ -615,8 +632,11 @@ def main():
     options = parser.parse_args()
     if not _matches(options.tunnel, IDENTIFIER):
         parser.error("--tunnel must be a VS Term tunnel name")
-    if options.auto_check and (options.suite != "dev" or options.harness != "classic"):
-        parser.error("--auto-check requires classic development")
+    if options.auto_check and (options.suite != "dev" or
+                               options.harness not in (None, "classic", "adaptive", DEFAULT_DEV_PROFILE)):
+        parser.error("--auto-check requires classic or adaptive development")
+    if options.harness == DEFAULT_DEV_PROFILE and options.suite == "smoke":
+        parser.error("adaptive-auto is available for development only")
     if options.repeat < 1:
         parser.error("--repeat must be positive")
     suites = SUITES if options.suite == "all" else (options.suite,)
@@ -625,8 +645,8 @@ def main():
     try:
         for index, (suite, effort, metadata) in enumerate(_measurements(suites, options.effort, options.repeat), 1):
             print(f"Running 1M benchmark {index}/{total} ({suite}, {effort} effort)", flush=True)
-            kwargs = {"auto_check": True} if options.auto_check else {}
-            result, products = measure(options.tunnel, options.harness, suite, effort, **kwargs)
+            result, products = measure_profile(options.tunnel, options.harness, suite, effort,
+                                               auto_check=options.auto_check)
             result.update(metadata)
             if all(row["metrics"]["turns"] == 0 for row in result["tasks"]):
                 destination = _save_result(result, FAILED)

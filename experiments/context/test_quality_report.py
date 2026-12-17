@@ -55,7 +55,7 @@ class QualityReportTests(unittest.TestCase):
         self.assertEqual(slots[0][2].first, 0)
         pairs = [(left, right) for _, left, right in slots]
         self.assertEqual(report.timing(pairs), (2, [420, 125], [210, 125], -85))
-        html = report.render(self.data)
+        html = report.render(self.data, baseline="classic")
         self.assertIn("3/3", html)
         self.assertIn('href="./failed/base-one-1.json"', html)
         self.assertIn("таймаут", html)
@@ -72,7 +72,7 @@ class QualityReportTests(unittest.TestCase):
         slots = report.collect_pairs(groups, "classic", "adaptive", config)
         self.assertEqual(len(slots), 2)
         self.assertTrue(all(left is None or right is None for _, left, right in slots))
-        html = report.render(self.data)
+        html = report.render(self.data, baseline="classic")
         for label in ("26G", "other", "high", "нет контроля", "нет кандидата", "нет данных для пары"):
             self.assertIn(label, html)
 
@@ -91,6 +91,15 @@ class QualityReportTests(unittest.TestCase):
         self.assertIn("нет попытки 1", html)
         self.assertIn("Попытки без найденной группы", html)
         self.assertIn('<th scope="col">#</th>', html)
+
+    def test_default_baseline_compares_against_classic(self):
+        self.group("combined", "adaptive-auto", 2)
+        self.group("classic", "classic", 2)
+        report.main(["--data", str(self.data)])
+        html = (self.data / "quality.html").read_text(encoding="utf-8")
+        self.assertIn("Контроль adaptive-auto", html)
+        self.assertIn("есть пара", html)
+        self.assertIn("classic", html)
 
     def test_default_paths_are_relative_to_scripted_project(self):
         project = Path(report.__file__).resolve().parents[2]

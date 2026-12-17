@@ -1,6 +1,6 @@
 # Pi context benchmark
 
-Compare the classic harness with the experimental `state`, `guided`, `working`, `working-v2`, and `adaptive` harnesses on the
+Compare `adaptive-auto`, `classic`, `state`, `guided`, `working`, `working-v2`, and `adaptive` on the
 same Qwen model (`qwen4:35b-a3b-nvfp4`, served as `local/qwen4`), task versions,
 and inference settings.
 
@@ -34,13 +34,18 @@ Run from this directory on a machine with Python 3.9+ and a working VS Term
 connection. Substitute your tunnel name for `devbox`.
 
 ```sh
+python3 run.py --tunnel devbox --suite dev --repeat 2
 python3 run.py --tunnel devbox --suite dev --harness classic --repeat 2
 python3 run.py --tunnel devbox --suite dev --harness state --repeat 2
 python3 run.py --tunnel devbox --suite dev --harness guided --repeat 2
 ```
 
 To measure run-to-run drift across all seven tasks, run three rounds with
-the same harness and effort.
+the same effort. With no harness selected, development uses `adaptive-auto`
+and smoke uses `classic`. In an `all` run, an explicit `adaptive-auto` also
+uses Classic for the smoke half. Select `--harness classic` to use Classic
+in both suites. The legacy development flag `--auto-check` with no harness
+selected uses Classic with readiness checks and saves the profile as `auto`.
 
 ```sh
 python3 run.py --tunnel devbox --suite all --harness classic --effort low --repeat 3
@@ -94,9 +99,30 @@ python3 run.py --tunnel "$TUNNEL" --suite dev --harness working
 ```
 
 Set `TUNNEL` to your VS Term tunnel name before running the command. Compare
-with `classic`, which remains the default. Lower context cost on long
+with `--harness classic` as the control. Lower context cost on long
 phases is a hypothesis. Changed cache prefixes may increase uncached input
 tokens.
+
+## Interactive acceptance
+
+Load the Adaptive and Auto extensions together from the project root.
+
+```sh
+pi -e ./adaptive-context.ts -e ./interactive-auto.ts
+```
+
+End a request with a separate line such as `Auto: npm test` or
+`Auto: python3 -m unittest`. For another trusted shell command, set
+`PI_QWEN_ACCEPT` for the first request only. Use a command that verifies
+the whole outcome. Tests run with the same access as Pi's Bash tool.
+Only use this in a trusted workspace.
+
+After a successful write or edit the model can call `verify_task` alone.
+A successful check ends that request and keeps the session open. A failure,
+recognizable empty test run or queued work prevents early completion.
+Without a criterion Pi finishes normally. The interactive check relies on
+the user command. Benchmark Auto uses a separate verifier and recorded
+product checks. Both include the time spent checking during the task.
 
 ## Repeated measurements
 

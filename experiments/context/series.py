@@ -66,8 +66,9 @@ def collect(args, clock=time.time):
             for suite in run.SUITES:
                 if clock() >= args.until:
                     return 2
-                print(f"{args.harness} {level} {suite} attempt {i + 1}", flush=True)
-                result, products = run.measure(args.tunnel, args.harness, suite, level)
+                profile = "classic" if suite == "smoke" and args.harness == run.DEFAULT_DEV_PROFILE else args.harness
+                print(f"{profile} {level} {suite} attempt {i + 1}", flush=True)
+                result, products = run.measure_profile(args.tunnel, profile, suite, level)
                 result["round_id"] = round_id
                 if len(levels) == 2:
                     result["pair_id"] = pairs[suite]
@@ -87,7 +88,7 @@ if __name__ == "__main__":
     import run
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tunnel", required=True)
-    parser.add_argument("--harness", choices=run.HARNESS_PROFILES, default="classic")
+    parser.add_argument("--harness", choices=(*run.HARNESS_PROFILES, run.DEFAULT_DEV_PROFILE), default=run.DEFAULT_DEV_PROFILE)
     parser.add_argument("--effort", choices=("low", "high", "both"), default="both")
     parser.add_argument("--clean", type=int, default=5)
     parser.add_argument("--attempts", type=int, default=10)

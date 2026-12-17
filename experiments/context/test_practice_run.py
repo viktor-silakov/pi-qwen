@@ -22,6 +22,14 @@ def row(passed, tokens=100):
 
 
 class PracticeTests(unittest.TestCase):
+    def test_cli_defaults_to_adaptive_auto(self):
+        argv = ["practice_run.py", "--tunnel", "devbox", "--suite", "maintenance"]
+        with patch.object(sys, "argv", argv), patch.object(practice, "execute", return_value=0) as execute, \
+                patch("quality_report.main"):
+            self.assertEqual(practice.main(), 0)
+        args, _, label = execute.call_args.args
+        self.assertEqual((args.harness, label), ("adaptive-auto", "adaptive-auto"))
+
     def test_driver_selects_the_projection_and_auto_check_independently(self):
         for requested, actual, auto in (("classic", "classic", False), ("auto", "classic", True),
                                         ("adaptive", "adaptive", False), ("adaptive-auto", "adaptive", True)):

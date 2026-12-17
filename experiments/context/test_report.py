@@ -71,6 +71,12 @@ class ContextReportTests(unittest.TestCase):
                 load('r-working-v2-context', 'working-v2', 9, context=8192),
                 load('o-working-wrong-pair', 'working', 9, pair_id='another'),
             ]
+            auto = load('aa', 'adaptive-auto', 2, settings={**settings, 'auto_check': True,
+                'seconds': 'wall clock for Pi, including in-turn readiness checks; excludes final checks and preflight'})
+            control = load('control', 'classic', 2, settings={**settings,
+                'seconds': 'wall clock for the Pi process; excludes checks and preflight'})
+            self.assertEqual(len(report.endurance_pairs([control, auto])), 1)
+            self.assertTrue(auto['settings']['auto_check'])
         self.assertNotIn('endurance_seed', next(run for run in runs if run['id'] == 'n-working-extra-task'))
         self.assertEqual(report.endurance_pairs(list(reversed(runs))), [
             {'seed': 0, 'classic': 'b-classic.json', 'working': 'd-working.json'},

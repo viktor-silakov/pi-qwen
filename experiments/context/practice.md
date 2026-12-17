@@ -20,9 +20,9 @@ python3 experiments/context/practice_run.py --tunnel TUNNEL --suite feedback --h
   digest-matched verdict from all seven local Chromium checks. The regular
   checks run again and the saved browser artifact is checked independently.
   Source checks appear once in maintenance results.
-- **Adaptive Auto** (`adaptive-auto`) is an experimental opt-in profile
-  available only in `practice_run.py`. It combines Adaptive context projection
-  with Auto readiness checks on maintenance, feedback and endurance.
+- **Adaptive Auto** (`adaptive-auto`) is the default practice profile. It combines
+  Adaptive context projection with Auto readiness checks on maintenance, feedback
+  and endurance. Select `--harness classic` to measure Classic.
 
 ```sh
 python3 experiments/context/practice_run.py --tunnel TUNNEL --suite feedback --harness adaptive-auto --seed 0
@@ -67,7 +67,8 @@ node --test tests/*.test.mjs
 
 The command updates `.state/practice/quality.html` after each group. A nonzero
 exit includes a missed group deadline even when every functional check passed.
-For another baseline or a different output location, regenerate the report.
+The report uses `adaptive-auto` as its baseline and includes Classic in the
+comparisons. To use Classic as the baseline, regenerate the report.
 
 ```sh
 python3 experiments/context/quality_report.py --baseline classic

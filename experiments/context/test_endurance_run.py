@@ -81,7 +81,7 @@ class EnduranceRunTests(unittest.TestCase):
                 runner = SimpleNamespace(
                     IDENTIFIER=re.compile(r"[a-z]+"),
                     RunError=RuntimeError,
-                    measure=Mock(return_value=(result, products)),
+                    measure_profile=Mock(return_value=(result, products)),
                     _save_result=Mock(return_value=Path("sample.json")),
                 )
                 series = SimpleNamespace(classify=Mock(return_value="clean"))
@@ -97,7 +97,7 @@ class EnduranceRunTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(SystemExit, "No model responses"):
                             exec(endurance_run.DRIVER, {})
-                runner.measure.assert_called_once_with("devbox", "guided", "dev", "high")
+                runner.measure_profile.assert_called_once_with("devbox", "guided", "dev", "high")
                 if turns:
                     runner._save_result.assert_called_once_with(
                         result, output / "history", output / "report.html", products,

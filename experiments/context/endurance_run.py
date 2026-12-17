@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from run import HARNESS_PROFILES, PROJECTION_MODULES, WORKING_CONTEXT
+from run import DEFAULT_DEV_PROFILE, HARNESS_PROFILES, PROJECTION_MODULES, WORKING_CONTEXT
 
 
 ROOT = Path(__file__).resolve().parent
@@ -29,7 +29,7 @@ if not run.IDENTIFIER.fullmatch(tunnel):
     sys.exit("Invalid VS Term tunnel name.")
 output = Path(output)
 try:
-    result, products = run.measure(tunnel, harness, "dev", effort)
+    result, products = run.measure_profile(tunnel, harness, "dev", effort)
     if all(task["metrics"]["turns"] == 0 for task in result["tasks"]):
         stored = run._save_result(result, output / "failed")
         sys.exit(f"No model responses. Saved {stored.name} in endurance/failed.")
@@ -55,6 +55,9 @@ def stage(project, seed, harness):
             shutil.copyfile(PROJECT / name, project / name)
     if harness == "guided":
         shutil.copyfile(ROOT / "guided.ts", root / "guided.ts")
+    if harness == DEFAULT_DEV_PROFILE:
+        harness = "adaptive"
+        shutil.copyfile(ROOT / "bridge.py", root / "bridge.py")
     module = PROJECTION_MODULES.get(harness)
     if module:
         for name in {WORKING_CONTEXT, module}:
@@ -67,7 +70,7 @@ def main():
     parser.add_argument("--tunnel", required=True, help="VS Term tunnel name")
     parser.add_argument("--seed", type=int, default=0, help="fixture seed from 0 through 99")
     parser.add_argument("--effort", choices=("low", "high"), default="low")
-    parser.add_argument("--harness", choices=HARNESS_PROFILES, default="classic")
+    parser.add_argument("--harness", choices=(*HARNESS_PROFILES, DEFAULT_DEV_PROFILE), default=DEFAULT_DEV_PROFILE)
     options = parser.parse_args()
     if not 0 <= options.seed <= 99:
         parser.error("--seed must be between 0 and 99")

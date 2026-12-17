@@ -329,7 +329,7 @@ class RunTests(unittest.TestCase):
              patch.object(sys, "argv", ["run.py", "--tunnel", "devbox"]), \
              patch("sys.stdout", new_callable=StringIO), patch("sys.stderr", new_callable=StringIO):
             self.assertEqual(run.main(), 1)
-        measure.assert_called_once_with("devbox", "classic", "dev", "low")
+        measure.assert_called_once_with("devbox", "adaptive", "dev", "low", auto_check=True)
 
     def test_both_efforts_alternate_and_save_shared_pair_ids(self):
         recorded = []
@@ -342,7 +342,7 @@ class RunTests(unittest.TestCase):
             recorded.append(result)
             return history / f"{result['id']}.json"
 
-        argv = ["run.py", "--tunnel", "devbox", "--effort", "both", "--repeat", "2"]
+        argv = ["run.py", "--tunnel", "devbox", "--harness", "classic", "--effort", "both", "--repeat", "2"]
         with (
             patch.object(run, "measure", side_effect=measure),
             patch.object(run, "_save_result", side_effect=save),
@@ -361,8 +361,10 @@ class RunTests(unittest.TestCase):
     def test_all_suites_runs_three_rounds_with_one_id_per_round(self):
         recorded = []
 
-        def measure(tunnel, harness, suite, effort):
-            self.assertEqual((tunnel, harness, effort), ("devbox", "classic", "low"))
+        def measure(tunnel, harness, suite, effort, *, auto_check=False):
+            self.assertEqual((tunnel, effort), ("devbox", "low"))
+            expected = ("adaptive", True) if suite == "dev" else ("classic", False)
+            self.assertEqual((harness, auto_check), expected)
             return benchmark_result(harness, suite, effort), {}
 
         def save(result, history, report, products):
@@ -379,10 +381,36 @@ class RunTests(unittest.TestCase):
             self.assertEqual(run.main(), 0)
 
         self.assertEqual([row["suite"] for row in recorded], ["dev", "smoke"] * 3)
+        self.assertEqual([row["harness"] for row in recorded], ["adaptive-auto", "classic"] * 3)
         round_ids = [row["round_id"] for row in recorded]
         self.assertEqual(round_ids[::2], round_ids[1::2])
         self.assertEqual(len(set(round_ids)), 3)
         self.assertTrue(all("pair_id" not in row for row in recorded))
+
+    def test_cli_records_distinct_profiles(self):
+        variants = [
+            ([], "adaptive", "dev", True, "adaptive-auto"),
+            (["--auto-check"], "classic", "dev", True, "auto"),
+            (["--harness", "classic", "--auto-check"], "classic", "dev", True, "auto"),
+            (["--harness", "classic"], "classic", "dev", False, "classic"),
+            (["--harness", "adaptive"], "adaptive", "dev", False, "adaptive"),
+            (["--harness", "adaptive", "--auto-check"], "adaptive", "dev", True, "adaptive-auto"),
+            (["--harness", "adaptive-auto"], "adaptive", "dev", True, "adaptive-auto"),
+            (["--suite", "smoke"], "classic", "smoke", False, "classic"),
+        ]
+        for flags, harness, suite, auto_check, label in variants:
+            with self.subTest(flags=flags):
+                argv = ["run.py", "--tunnel", "devbox", *flags]
+                result = benchmark_result(harness, suite)
+                with (
+                    patch.object(run, "measure", return_value=(result, {})) as measure,
+                    patch.object(run, "_save_result", return_value=Path("result.json")) as save,
+                    patch.object(sys, "argv", argv), patch("sys.stdout", new_callable=StringIO),
+                ):
+                    self.assertEqual(run.main(), 0)
+                kwargs = {"auto_check": True} if auto_check else {}
+                measure.assert_called_once_with("devbox", harness, suite, "low", **kwargs)
+                self.assertEqual(save.call_args.args[0]["harness"], label)
 
     def test_all_suites_keep_effort_pairs_separate_within_each_round(self):
         scheduled = list(run._measurements(run.SUITES, "both", 2))

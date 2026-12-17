@@ -16,7 +16,8 @@ from urllib.parse import quote
 
 
 DEFAULT_DATA = Path(__file__).resolve().parents[2] / ".state" / "practice"
-DEFAULT_PROFILES = ("classic", "adaptive", "auto")
+DEFAULT_BASELINE = "adaptive-auto"
+DEFAULT_PROFILES = (DEFAULT_BASELINE, "classic", "adaptive", "auto")
 
 
 def documents(folder):
@@ -333,7 +334,7 @@ def table(headers, records):
     return f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
-def render(data, *, baseline="classic", data_link="."):
+def render(data, *, baseline=DEFAULT_BASELINE, data_link="."):
     groups, skipped, orphaned = load(data)
     prefix = escape(data_link, quote=True)
     return f"""<!doctype html>
@@ -379,7 +380,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA, help="Папка с groups, history и failed")
     parser.add_argument("--output", type=Path, help="По умолчанию quality.html рядом с данными")
-    parser.add_argument("--baseline", default="classic", help="Имя контрольного профиля")
+    parser.add_argument("--baseline", default=DEFAULT_BASELINE, help="Имя контрольного профиля")
     args = parser.parse_args(argv)
     output = args.output or args.data / "quality.html"
     output.parent.mkdir(parents=True, exist_ok=True)

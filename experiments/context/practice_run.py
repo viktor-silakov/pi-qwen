@@ -170,7 +170,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tunnel", required=True)
     parser.add_argument("--suite", choices=("maintenance", "feedback", "endurance"), required=True)
-    parser.add_argument("--harness", choices=HARNESSES, default="classic")
+    parser.add_argument("--harness", choices=HARNESSES, default=run.DEFAULT_DEV_PROFILE)
     parser.add_argument("--effort", choices=("low", "high"), default="low")
     parser.add_argument("--seed", type=int, choices=range(100), metavar="0..99", default=0)
     parser.add_argument("--output", type=Path, default=OUTPUT)
