@@ -20,6 +20,18 @@ python3 experiments/context/practice_run.py --tunnel TUNNEL --suite feedback --h
   digest-matched verdict from all seven local Chromium checks. The regular
   checks run again and the saved browser artifact is checked independently.
   Source checks appear once in maintenance results.
+- **Adaptive Auto** (`adaptive-auto`) is an experimental opt-in profile
+  available only in `practice_run.py`. It combines Adaptive context projection
+  with Auto readiness checks on maintenance, feedback and endurance.
+
+```sh
+python3 experiments/context/practice_run.py --tunnel TUNNEL --suite feedback --harness adaptive-auto --seed 0
+```
+
+The group summary totals counters across attempts. `projection_calls` counts
+context hook invocations and `projection_changes` counts invocations that
+changed the context. `auto_checks` counts readiness checks and `auto_stops`
+counts verified early stops.
 
 Install local Playwright and Chromium before running `feedback`, using the
 setup in [the browser workload guide](browser_workload.md). The suite runs the

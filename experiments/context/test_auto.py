@@ -203,11 +203,13 @@ class ReleaseWiringTests(unittest.TestCase):
                             _execute=Mock(), _read_result=Mock(return_value=remote_result),
                             _read_json=Mock(), _host_preflight=Mock(), _read_artifacts=Mock()):
             with patch.object(bridge, "respond_to_check") as respond:
-                run.measure("target", "classic", "dev", auto_check=True)
+                run.measure("target", "adaptive", "dev", auto_check=True)
                 invocation = next(call for call in run._remote.call_args_list if call.kwargs.get("progress"))
                 self.assertIn("--auto-check", invocation.args[1])
-                self.assertIn("bridge.py", [Path(call.args[0][2]).name for call in run._execute.call_args_list
-                                            if call.args[1].startswith("Uploading")])
+                self.assertIn("--working-context adaptive-context.mjs", invocation.args[1])
+                uploaded = {Path(call.args[0][2]).name for call in run._execute.call_args_list
+                            if call.args[1].startswith("Uploading")}
+                self.assertTrue({"bridge.py", "adaptive-context.mjs", "working-context.mjs"} <= uploaded)
                 invocation.kwargs["browser_request"]("BROWSER_REQUEST example")
                 line, tunnel, remote_path, seed = respond.call_args.args
                 self.assertEqual((line, tunnel, seed), ("BROWSER_REQUEST example", "target", 73))
@@ -234,6 +236,18 @@ class ReleaseWiringTests(unittest.TestCase):
         self.assertNotIn('import { projectWorking as compressPhase }', guard)
         self.assertIn("function compressPhase(messages)", guard)
         self.assertIn("const next = projectAdaptive(event.messages)", guard)
+        subprocess.run([shutil.which("node"), "--input-type=module", "--check"], input=guard,
+                       text=True, capture_output=True, check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node for the Pi extension")
+    def test_combined_guard_compiles_with_both_hooks(self):
+        config = {"files": [], "writable": ["main.py"], "socket": None,
+                  "auto": {"nonce": "test", "ready": "ready", "timeout": 75, "exit": 82}}
+        project = Path(bench.__file__).resolve().parents[2]
+        guard = bench.render_guard(config, project / "adaptive-context.mjs", "counters.json")
+        self.assertIn("const next = projectAdaptive(event.messages)", guard)
+        self.assertIn('await emitAuto("benchmark_auto_request", id)', guard)
+        self.assertIn('import { createConnection } from "node:net"', guard)
         subprocess.run([shutil.which("node"), "--input-type=module", "--check"], input=guard,
                        text=True, capture_output=True, check=True)
 

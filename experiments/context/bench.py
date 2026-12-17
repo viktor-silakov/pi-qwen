@@ -1482,7 +1482,7 @@ def main():
     parser.add_argument("--effort", choices=("low", "high"), default="low")
     parser.add_argument("--artifacts-output", type=Path)
     parser.add_argument("--pi-timeout", type=int, default=PI_TIMEOUT, help="Seconds per Pi task, up to 600")
-    parser.add_argument("--auto-check", action="store_true", help="Stop classic development after verified readiness")
+    parser.add_argument("--auto-check", action="store_true", help="Stop classic or adaptive development after verified readiness")
     parser.add_argument("--bash-broker", type=Path, help=argparse.SUPPRESS)
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument("--extension", type=Path, help="Optional trusted context extension")
@@ -1496,8 +1496,10 @@ def main():
         parser.error("--guidance requires --extension")
     if not 1 <= arguments.pi_timeout <= PI_TIMEOUT:
         parser.error("--pi-timeout must be between 1 and 600")
-    if arguments.auto_check and (arguments.suite != "dev" or arguments.extension or arguments.working_context):
-        parser.error("--auto-check requires classic development")
+    if arguments.auto_check:
+        adaptive = arguments.working_context and arguments.working_context.name == "adaptive-context.mjs"
+        if arguments.suite != "dev" or arguments.extension or (arguments.working_context and not adaptive):
+            parser.error("--auto-check requires classic development or adaptive development")
     with benchmark_lock(BENCHMARK_LOCK):
         run_benchmark(arguments)
 

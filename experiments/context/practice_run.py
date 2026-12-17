@@ -17,7 +17,8 @@ import run
 from quality import budget_seconds, measure_quality
 
 OUTPUT = run.PROJECT / ".state" / "practice"
-HARNESSES = (*run.HARNESS_PROFILES, "auto")
+AUTO_PROFILES = {"auto": "classic", "adaptive-auto": "adaptive"}
+HARNESSES = (*run.HARNESS_PROFILES, *AUTO_PROFILES)
 MAINTENANCE_PI_TIMEOUT = 120
 RETRY_RESERVE = 15
 MIN_RETRY_TIMEOUT = 30
@@ -28,9 +29,9 @@ import sys
 local, tunnel, harness, effort, seed, output, suite, attempt, label, group, pi_timeout = sys.argv[1:]
 sys.path[:0] = [str(Path.cwd()), local]
 import run
-from practice_run import save_attempt
-result, products = run.measure(tunnel, "classic" if harness == "auto" else harness, "dev", effort,
-                               auto_check=harness == "auto", pi_timeout=int(pi_timeout))
+from practice_run import AUTO_PROFILES, save_attempt
+result, products = run.measure(tunnel, AUTO_PROFILES.get(harness, harness), "dev", effort,
+                               auto_check=harness in AUTO_PROFILES, pi_timeout=int(pi_timeout))
 source = Path("dev_tasks.py").read_bytes()
 save_attempt(result, products, int(seed), Path(output), suite, int(attempt), label, group, source)
 """
@@ -105,6 +106,9 @@ def summarize(attempts):
     totals = {key: sum(t["metrics"][key] for t in tasks) for key in metrics}
     totals.update({key: sum(t["metrics"].get(key, 0) for t in tasks)
                    for key in ("auto_checks", "auto_stops")})
+    for key in ("projection_calls", "projection_changes"):
+        if any(key in task["metrics"] for task in tasks):
+            totals[key] = sum(task["metrics"].get(key, 0) for task in tasks)
     totals["max_input_tokens"] = max(t["metrics"]["max_input_tokens"] for t in tasks)
     return {"ids": [a["id"] for a in attempts], "metrics": totals,
             "first_pass": all(t["passed"] for t in attempts[0]["tasks"]),
@@ -126,7 +130,7 @@ def execute(args, output, label, prepare=None):
             pi_timeout = min(pi_timeout, remaining)
         with tempfile.TemporaryDirectory(prefix="pi-practice-") as temp:
             project = Path(temp)
-            profile = "classic" if args.harness == "auto" else args.harness
+            profile = AUTO_PROFILES.get(args.harness, args.harness)
             root = endurance_run.stage(project, args.seed, profile)
             shutil.copyfile(run.ROOT / "bridge.py", root / "bridge.py")
             if prepare:

@@ -479,8 +479,8 @@ def _browser_request_handler(tunnel, remote_path, task):
 def measure(tunnel, harness, suite, effort="low", *, auto_check=False, pi_timeout=None):
     if harness not in HARNESS_PROFILES:
         raise RunError("Unknown benchmark harness.")
-    if auto_check and (harness != "classic" or suite != "dev"):
-        raise RunError("--auto-check requires classic development.")
+    if auto_check and (harness not in ("classic", "adaptive") or suite != "dev"):
+        raise RunError("--auto-check requires classic development or adaptive development.")
     if pi_timeout is not None and (type(pi_timeout) is not int or not 1 <= pi_timeout <= MAX_PI_TIMEOUT):
         raise RunError("The Pi timeout must be between 1 and 600 seconds.")
     module = PROJECTION_MODULES.get(harness)

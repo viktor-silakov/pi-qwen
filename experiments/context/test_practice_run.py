@@ -22,16 +22,16 @@ def row(passed, tokens=100):
 
 
 class PracticeTests(unittest.TestCase):
-    def test_driver_calls_classic_with_auto_check_only_for_auto(self):
+    def test_driver_selects_the_projection_and_auto_check_independently(self):
         for requested, actual, auto in (("classic", "classic", False), ("auto", "classic", True),
-                                        ("adaptive", "adaptive", False)):
+                                        ("adaptive", "adaptive", False), ("adaptive-auto", "adaptive", True)):
             with self.subTest(requested=requested):
                 measure = Mock(return_value=({}, {}))
                 save = Mock()
                 argv = ["-c", "local-source", "devbox", requested, "low", "4", "output",
                         "maintenance", "1", requested, "group", "120"]
                 with patch.dict(sys.modules, {"run": SimpleNamespace(measure=measure),
-                                               "practice_run": SimpleNamespace(save_attempt=save)}), \
+                                               "practice_run": SimpleNamespace(AUTO_PROFILES=practice.AUTO_PROFILES, save_attempt=save)}), \
                         patch.object(sys, "argv", argv), patch.object(sys, "path", sys.path[:]), \
                         patch.object(Path, "read_bytes", return_value=b"source"):
                     exec(practice.DRIVER, {})
@@ -87,7 +87,10 @@ class PracticeTests(unittest.TestCase):
         self.assertIn("history_and_task_links", [c["name"] for c in task["checks"] if not c["passed"]])
 
     def test_stage_copies_adaptive_and_bridge_and_sets_a_real_benchmark_timeout(self):
-        for harness, suite, timeout in (("auto", "maintenance", "120"), ("adaptive", "endurance", "600")):
+        profiles = [("auto", "maintenance", "120"), ("adaptive", "endurance", "600"),
+                    ("adaptive-auto", "maintenance", "120"), ("adaptive-auto", "feedback", "600"),
+                    ("adaptive-auto", "endurance", "600")]
+        for harness, suite, timeout in profiles:
             with self.subTest(harness=harness), tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 args = SimpleNamespace(harness=harness, seed=4, tunnel="devbox", suite=suite, effort="low")
@@ -96,7 +99,12 @@ class PracticeTests(unittest.TestCase):
                     self.assertEqual(cmd[-1], timeout)
                     self.assertEqual(cmd[-9], harness)
                     self.assertTrue((cwd / "bridge.py").is_file())
-                    self.assertEqual((cwd.parents[1] / "adaptive-context.mjs").is_file(), harness == "adaptive")
+                    for name in ("adaptive-context.mjs", "working-context.mjs"):
+                        module = cwd.parents[1] / name
+                        if harness.startswith("adaptive"):
+                            self.assertEqual(module.read_bytes(), (practice.run.PROJECT / name).read_bytes())
+                        else:
+                            self.assertFalse(module.exists())
                     stored = folder / "measurement.json"
                     stored.write_text(json.dumps({"tasks": [row(True)], "id": "example"}))
                     (cwd / "receipt").write_text(str(stored))
@@ -104,6 +112,13 @@ class PracticeTests(unittest.TestCase):
                 with patch.object(practice, "source_for", return_value="original"), \
                         patch.object(practice.subprocess, "run", side_effect=simulate), redirect_stdout(StringIO()):
                     self.assertEqual(practice.execute(args, folder, harness), 0)
+
+    def test_combined_summary_preserves_both_counter_pairs(self):
+        task = row(True)
+        task["metrics"].update(auto_checks=3, auto_stops=1, projection_calls=7, projection_changes=2)
+        totals = practice.summarize([{"id": "first", "tasks": [task]}])["metrics"]
+        self.assertEqual([totals[key] for key in ("auto_checks", "auto_stops",
+                                                 "projection_calls", "projection_changes")], [3, 1, 7, 2])
 
     def test_source_check_is_required(self):
         task = row(True)
