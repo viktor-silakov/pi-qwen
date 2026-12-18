@@ -14,6 +14,24 @@
   API to Pi. Check CLI help after changing options and test the normal wrapper
   entry point after changing startup or provider behavior.
 
+## Benchmark evaluation
+
+- Optimize context management for verified task quality first, then successful
+  tasks per hour. Compare against full history with the same tools, model,
+  settings and time limits. Measure when the context policy actually changed
+  the input. Report token and cache counts as diagnostics.
+- Analyze both wins and failures. For every failed, timed-out, invalid or
+  regressed attempt, record the expected and observed outcome, the first
+  relevant divergence, and evidence from the tool trace or verifier. Link
+  local artifacts in the private run report. Keep raw logs out of Git.
+- Separate infrastructure failures, tool stalls, model behavior, context
+  loss and verifier issues. Record the verifier reward independently from
+  whether the agent finished on time. Keep the original result after a retry.
+- Distinguish observations from suspected causes. If the cause is unknown,
+  say so. Propose a controlled check for each hypothesis and report whether
+  it reproduced the issue. Review regressions on previously passing tasks
+  before adopting a change, even when the aggregate score improves.
+
 ## Sensitive data (strict)
 
 The repository is public. Never commit host or machine names, vsterm tunnel
