@@ -45,6 +45,9 @@ PI_PACKAGES = (
 )
 MAX_CONTEXT = 1024 * 1024
 SPLASH_TARGET_NAME = "ollama-qwen4-splash"
+SPLASH_VERSION = "1.8.2"
+SPLASH_PACKAGE_NAME = f"splash-{SPLASH_VERSION}-arm64-macos26"
+KV_FORMATS = ("int8", "bf16", "nvfp4")
 SPLASH_CONTEXT = MAX_CONTEXT
 HTTP = build_opener(ProxyHandler({}))
 
@@ -136,7 +139,10 @@ def splash_command(context, memory=None):
     memory = (memory or os.environ.get("PI_QWEN4_SPLASH_MEMORY", "34G")).upper()
     if not re.fullmatch(r"[1-9][0-9]*[MG]", memory):
         raise RuntimeError("PI_QWEN4_SPLASH_MEMORY must be a positive size in M or G (for example, 34G)")
-    package = SPLASH_HOME / "splash-1.7.7-arm64-macos26"
+    kv_format = os.environ.get("PI_QWEN4_SPLASH_KV", "int8").strip().lower() or "int8"
+    if kv_format not in KV_FORMATS:
+        raise RuntimeError("PI_QWEN4_SPLASH_KV must be one of: " + ", ".join(KV_FORMATS))
+    package = SPLASH_HOME / SPLASH_PACKAGE_NAME
     runtime = package / "python/bin/python3"
     launcher = package / "install/launcher.py"
     target = SPLASH_HOME / SPLASH_TARGET_NAME
@@ -146,8 +152,9 @@ def splash_command(context, memory=None):
             raise RuntimeError(f"Missing Splash component: {path}")
     return [str(runtime), str(launcher), "serve", "--model", SPLASH_MODEL,
             "--model-dir", str(target), "--draft-model", str(draft),
-            *([] if splash_vision() else ["--language-only"]), "--max-context", str(context), "--max-memory", memory, "--host", "127.0.0.1",
-            "--offline", "--allow-idle-sleep"]
+            *([] if splash_vision() else ["--language-only"]),
+            "--max-context", str(context), "--max-memory", memory, "--kv-format", kv_format,
+            "--host", "127.0.0.1", "--offline", "--allow-idle-sleep"]
 
 
 @contextmanager

@@ -22,7 +22,7 @@ Splash data directory.
 
 ## Download from upstream
 
-Download the pinned [Splash 1.7.7 runtime](https://github.com/incoai/splash/releases/tag/1.7.7).
+Download the pinned [Splash 1.8.2 runtime](https://github.com/incoai/splash/releases/tag/1.8.2).
 The checksum comparison must succeed before extracting the archive.
 
 ```sh
@@ -32,8 +32,8 @@ DOWNLOAD_DIR="$(mktemp -d)"
 (
   set -eu
   cd "$DOWNLOAD_DIR"
-  ASSET='splash-1.7.7-arm64-macos26.tar.gz'
-  RELEASE='https://github.com/incoai/splash/releases/download/1.7.7'
+  ASSET='splash-1.8.2-arm64-macos26.tar.gz'
+  RELEASE='https://github.com/incoai/splash/releases/download/1.8.2'
   curl -fLO "$RELEASE/$ASSET"
   curl -fLO "$RELEASE/$ASSET.sha256"
   test "$(shasum -a 256 "$ASSET" | awk '{print $1}')" = "$(awk 'NR == 1 {print $1}' "$ASSET.sha256")"
@@ -57,7 +57,8 @@ hf download RadixArk/Qwen4-35B-A3B-Dflash2 \
   --local-dir "$SPLASH_HOME/qwen4-draft"
 ```
 
-Splash 1.7.7 supports the upstream RadixArk checkpoint. Run the smoke test after
+Splash 1.8.2 supports the upstream RadixArk checkpoint. A layout transferred from
+an older installation also needs the 1.8.2 runtime folder next to it. Run the smoke test after
 download to validate preparation and inference on the target Mac. The wrapper's
 recommended transfer path uses the prepared layout already tested on a working Mac.
 
@@ -99,6 +100,9 @@ still fail if the weights exceed available memory.
   `--context` takes precedence.
 - `PI_QWEN4_SPLASH_MEMORY` sets the initial Splash memory budget. It defaults to
   `34G`. It accepts sizes in `M` or `G`.
+- `PI_QWEN4_SPLASH_KV` sets the KV cache format: `int8` (default), `bf16` or
+  `nvfp4`. `nvfp4` takes about 0.58× the memory of `int8`; a short-prompt test
+  gave the same decode speed.
 - The first wrapper session establishes the server's capacity and memory budget.
   Later sessions can request that context or a smaller one. Close all sessions
   before increasing capacity or changing the budget.
