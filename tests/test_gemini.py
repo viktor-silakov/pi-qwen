@@ -174,5 +174,41 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(self.upstream.seen, [])
 
 
+class ImageTests(unittest.TestCase):
+    PNG = {"inlineData": {"mimeType": "image/png", "data": "iVBORw0K"}}
+
+    def body(self, *contents):
+        return {"contents": list(contents)}
+
+    def test_inline_images_reach_the_model_only_with_vision(self):
+        body = self.body({"role": "user", "parts": [{"text": "What is "}, {"text": "this?"}, self.PNG,
+                                                    {"inlineData": {"mimeType": "application/pdf", "data": "JVBE"}}]})
+        content = to_openai(body, "local/qwen4", vision=True)["messages"][0]["content"]
+        self.assertEqual(content[0], {"type": "text", "text": "What is this?"})
+        self.assertEqual(content[1], {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0K"}})
+        self.assertIn("application/pdf attachment omitted", content[2]["text"])
+        text_only = to_openai(body, "local/qwen4")["messages"][0]["content"]
+        self.assertIsInstance(text_only, str)
+        self.assertIn("image/png attachment omitted", text_only)
+
+    def test_tool_images_follow_the_tool_messages_and_precede_the_reply(self):
+        body = self.body(
+            {"role": "user", "parts": [{"text": "Look at a.png and b.png"}]},
+            {"role": "model", "parts": [{"functionCall": {"id": "c1", "name": "view", "args": {"p": "a.png"}}},
+                                        {"functionCall": {"id": "c2", "name": "view", "args": {"p": "b.png"}}}]},
+            {"role": "model", "parts": [
+                {"functionResponse": {"id": "c1", "name": "view", "response": {"output": "a.png"}, "parts": [self.PNG]}},
+                {"functionResponse": {"id": "c2", "name": "view", "response": {"output": "b.png"}}}]},
+            {"role": "model", "parts": [{"text": "Both are charts."}]})
+        roles = [(m["role"], m.get("tool_call_id")) for m in to_openai(body, "local/qwen4", vision=True)["messages"]]
+        self.assertEqual(roles, [("user", None), ("assistant", None), ("tool", "c1"), ("tool", "c2"),
+                                 ("user", None), ("assistant", None)])
+        images = to_openai(body, "local/qwen4", vision=True)["messages"][4]["content"]
+        self.assertEqual(images[1]["type"], "image_url")
+        without = to_openai(body, "local/qwen4")["messages"]
+        self.assertEqual([m["role"] for m in without], ["user", "assistant", "tool", "tool", "assistant"])
+        self.assertIn("image/png attachment omitted", without[2]["content"])
+
+
 if __name__ == "__main__":
     unittest.main()

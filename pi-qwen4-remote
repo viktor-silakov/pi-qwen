@@ -129,11 +129,11 @@ def run_child(argv, env):
     return 128 - code if code < 0 else code
 
 
-def run_agy(agy, endpoint, token, control, maximum, sampling, effort, agy_args):
+def run_agy(agy, endpoint, token, control, maximum, sampling, effort, agy_args, vision=False):
     """Run agy on the Gemini API of a local adapter that forwards to the server."""
     from qwen4_gemini import GeminiAdapter
     adapter = GeminiAdapter(endpoint, token, local.SPLASH_MODEL, control["context"], maximum,
-                            control=control, sampling=sampling, effort=effort).start()
+                            control=control, sampling=sampling, effort=effort, vision=vision).start()
     env = dict(os.environ, GEMINI_API_KEY="pi-qwen4", GOOGLE_GEMINI_BASE_URL=adapter.url)
     for name in ("GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"):
         env.pop(name, None)
@@ -242,11 +242,12 @@ def connect(args, parser, endpoint, token, sampling, pi_args, forward):
         return
     if args.client == "agy":
         return run_agy(agy, endpoint, token, dict(context=context, memory=memory), maximum, sampling,
-                       args.effort if args.explicit_effort else None, pi_args)
+                       args.effort if args.explicit_effort else None, pi_args, vision=bool(state.get("vision")))
     local.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = dict(endpoint=endpoint, variant=local.SPLASH_MODEL, model=local.MODEL,
                     provider="qwen4-lan", context=context, maxTokens=maximum,
-                    backend="splash", sampling=sampling, remote=True, memory=memory)
+                    backend="splash", sampling=sampling, remote=True, memory=memory,
+                    vision=bool(state.get("vision")))
     profile = local.pi_profile()
     local.prepare_packages(pi, profile, settings["provider"])
     env = dict(os.environ, PI_CODING_AGENT_DIR=str(profile), PI_OFFLINE="1", PI_TELEMETRY="0",

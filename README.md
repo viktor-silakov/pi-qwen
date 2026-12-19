@@ -119,8 +119,8 @@ pi-qwen4-remote --client agy --vsterm devbox -- --mode plan   # agy options afte
 
 agy speaks only the Gemini API, so the client starts a small adapter on
 `127.0.0.1` that turns Gemini requests into OpenAI chat completions for the
-gateway (text, thinking and tool calls; attachments become a text note because
-the model reads text only). agy runs with `modelProvider: "gemini"` through
+gateway (text, thinking, tool calls and, when the server serves images, inline
+images; other attachments become a text note). agy runs with `modelProvider: "gemini"` through
 `--settings` for that session only, so its sign-in and `settings.json` stay as
 they are. `--effort` forces a reasoning effort; without it agy's own
 `/effort` applies. `/qwen` exists only in Pi. On the server machine itself,
@@ -140,6 +140,23 @@ a bearer token, and keeps running after clients exit. After five minutes idle,
 it unloads Splash to release resources; the next request wakes it automatically.
 Set `--idle-timeout 10m` to change the delay, or `--idle-timeout 0` to disable it. See the
 [LAN setup guide](docs/lan.md) for installation, token transfer and API examples.
+
+## Images
+
+The model has a vision tower, but the transferred Splash target keeps only the
+language model, so Splash serves text only. On the inference Mac, add the tower
+once (about 0.9 GB, a byte range of one upstream shard, checked by digest):
+
+```sh
+./qwen4_vision.py install     # or: remove, status
+```
+
+Restart `pi-qwen4-server` (or close local `pi-qwen4` sessions) afterwards.
+Splash then starts without `--language-only`, `/status` reports `"vision": true`,
+Pi offers image input, and agy's inline images reach the model.
+`PI_QWEN4_VISION=0` keeps text only without removing anything. On an M5 Pro
+with 48 GB, the 256K / 26G preset kept the same free memory with the tower, and a
+900×420 screenshot cost about 400 prompt tokens and under a second of prefill.
 
 ## Contributing
 

@@ -32,11 +32,11 @@ class RemoteEnvironmentTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_client(self, values=None, flags=None, network_allowed=True):
+    def run_client(self, values=None, flags=None, network_allowed=True, state=None):
         env = dict(PATH=os.environ.get("PATH", ""), PI_QWEN4_SERVER="http://127.0.0.1:8787",
                    PI_QWEN4_API_KEY="remote-env-test-token")
         env.update(values or {})
-        state = dict(context=262144, memory="26G")
+        state = state or dict(context=262144, memory="26G")
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(sys, "argv", ["pi-qwen4-remote", *(flags or [])]), \
                 patch.object(remote.Path, "home", return_value=self.root), \
@@ -65,6 +65,12 @@ class RemoteEnvironmentTests(unittest.TestCase):
         self.assertIn("--append-system-prompt", argv)
         self.assertIn("--skill", argv)
         self.assertEqual(requests[-1].args[-1], dict(context=131072, memory="24G"))
+
+    def test_server_vision_turns_on_images_in_pi(self):
+        call, _ = self.run_client(state=dict(context=262144, memory="26G", vision=True))
+        self.assertTrue(json.loads(call.args[2]["PI_QWEN4_CONFIG"])["vision"])
+        call, _ = self.run_client()
+        self.assertFalse(json.loads(call.args[2]["PI_QWEN4_CONFIG"])["vision"])
 
     def test_cli_overrides_even_invalid_environment_defaults(self):
         values = {"PI_QWEN4_" + name: "invalid" for name in (

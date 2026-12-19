@@ -21,7 +21,7 @@ DEFAULT_TOKEN_FILE = Path.home() / ".config/pi-qwen4/server-token"
 
 class Engine:
     def __init__(self, context, memory, context_limit, memory_limit, factory=None,
-                 idle_timeout=300, clock=time.monotonic):
+                 idle_timeout=300, clock=time.monotonic, vision=False):
         validate_capacity(context, memory)
         if idle_timeout < 0:
             raise ValueError("idle timeout must not be negative")
@@ -38,7 +38,8 @@ class Engine:
         self.idle_timeout = idle_timeout
         self.last_activity = clock()
         self.state = dict(ready=False, active=False, paused=False, context=context, memory=memory,
-                          generation=0, context_limit=context_limit, memory_limit=memory_limit)
+                          generation=0, context_limit=context_limit, memory_limit=memory_limit,
+                          vision=vision)
 
     def status(self):
         with self.state_lock:
@@ -301,7 +302,7 @@ def main():
     args = parser.parse_args()
     validate_capacity(args.context_limit, args.memory_limit or args.memory)
     engine = Engine(args.context, args.memory.upper(), args.context_limit, args.memory_limit or args.memory,
-                    idle_timeout=args.idle_timeout)
+                    idle_timeout=args.idle_timeout, vision=local.splash_vision())
     engine.validate(args.context, args.memory)
     token = load_token(args.token_file)
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -323,7 +324,8 @@ def main():
             try:
                 with engine.exclusive():
                     engine.configure(args.context, args.memory)
-                print(f"Ready: http://{args.host}:{gateway.server_port}; token file: {args.token_file}", flush=True)
+                print(f"Ready: http://{args.host}:{gateway.server_port}; images {'on' if engine.state['vision'] else 'off'}; "
+                      f"token file: {args.token_file}", flush=True)
                 gateway.serve_forever(poll_interval=0.2)
             except KeyboardInterrupt:
                 pass
