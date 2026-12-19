@@ -149,6 +149,10 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(self.engine.pause_if_idle())
         self.assertEqual(self.stops, [])
 
+    def test_status_reports_whether_images_are_served(self):
+        self.assertFalse(json.load(self.request("/status"))["vision"])
+        self.assertTrue(Engine(8192, "26G", 1048576, "26G", vision=True).status()["vision"])
+
     def test_authentication_protects_status_and_configuration(self):
         for path, body in (("/status", None), ("/configure", {"context": 16384})):
             with self.assertRaises(HTTPError) as error:

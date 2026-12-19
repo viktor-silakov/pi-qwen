@@ -44,6 +44,7 @@ PI_PACKAGES = (
     "npm:cc-safety-net@2.9.6",
 )
 MAX_CONTEXT = 1024 * 1024
+SPLASH_TARGET_NAME = "ollama-qwen4-splash"
 SPLASH_CONTEXT = MAX_CONTEXT
 HTTP = build_opener(ProxyHandler({}))
 
@@ -118,6 +119,19 @@ def ollama_server():
                 stop_server(server)
 
 
+def splash_vision():
+    """Whether Splash serves images: the target's index names a vision tower (model.visual.*) and its
+    processor configuration is there (qwen4_vision.py adds both). PI_QWEN4_VISION=0 keeps text only."""
+    if os.environ.get("PI_QWEN4_VISION", "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    target = SPLASH_HOME / SPLASH_TARGET_NAME
+    try:
+        weights = json.loads((target / "model.safetensors.index.json").read_text())["weight_map"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return (target / "preprocessor_config.json").is_file() and any(name.startswith("model.visual.") for name in weights)
+
+
 def splash_command(context, memory=None):
     memory = (memory or os.environ.get("PI_QWEN4_SPLASH_MEMORY", "34G")).upper()
     if not re.fullmatch(r"[1-9][0-9]*[MG]", memory):
@@ -125,14 +139,14 @@ def splash_command(context, memory=None):
     package = SPLASH_HOME / "splash-1.7.7-arm64-macos26"
     runtime = package / "python/bin/python3"
     launcher = package / "install/launcher.py"
-    target = SPLASH_HOME / "ollama-qwen4-splash"
+    target = SPLASH_HOME / SPLASH_TARGET_NAME
     draft = SPLASH_HOME / "qwen4-draft"
     for path in (runtime, launcher, target / "config.json", draft / "model.safetensors"):
         if not path.is_file():
             raise RuntimeError(f"Missing Splash component: {path}")
     return [str(runtime), str(launcher), "serve", "--model", SPLASH_MODEL,
-            "--model-dir", str(target), "--draft-model", str(draft), "--language-only",
-            "--max-context", str(context), "--max-memory", memory, "--host", "127.0.0.1",
+            "--model-dir", str(target), "--draft-model", str(draft),
+            *([] if splash_vision() else ["--language-only"]), "--max-context", str(context), "--max-memory", memory, "--host", "127.0.0.1",
             "--offline", "--allow-idle-sleep"]
 
 
@@ -436,7 +450,8 @@ def launch():
             variant = model_variant(endpoint, {"num_ctx": context, **parameters})
             parameters = {}
         settings = json.dumps(dict(endpoint=endpoint, variant=variant, model=MODEL, provider=PROVIDER,
-                                   context=context, maxTokens=maximum, backend=args.backend, sampling=parameters))
+                                   context=context, maxTokens=maximum, backend=args.backend, sampling=parameters,
+                                   vision=args.backend == "splash" and splash_vision()))
         env = dict(os.environ, PI_CODING_AGENT_DIR=str(profile), PI_OFFLINE="1", PI_TELEMETRY="0",
                    PI_QWEN4_CONFIG=settings)
         # Keep the lease open across exec so the kernel releases it even if Pi is killed.

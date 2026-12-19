@@ -72,6 +72,15 @@ These are allowed ceilings, not a promise that every combination will fit
 the host. If startup of a new configuration fails, the gateway attempts to
 restore the previous configuration and returns an error to the client.
 
+### Images
+
+`./qwen4_vision.py install` adds the vision tower to the Splash target (see the
+README). The server checks for it at startup: the `Ready` line says `images on`
+or `images off`, `GET /status` carries `vision`, and `pi-qwen4-remote` passes it to
+Pi (image input) and agy (inline images). Requests up to 32 MiB pass the gateway, so
+several large screenshots fit in one request. Restart the server after installing or
+removing the tower; `PI_QWEN4_VISION=0` in its environment keeps it text-only.
+
 ## Run in the background on macOS
 
 On the configured inference Mac, the user LaunchAgent is installed at

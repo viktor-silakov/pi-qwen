@@ -92,6 +92,9 @@ passes your workload. A smaller window reduces cache pressure. Startup can
 still fail if the weights exceed available memory.
 
 - `PI_QWEN4_SPLASH_DIR` overrides the asset directory.
+- Splash serves images once the target holds the vision tower and its processor
+  files: `./qwen4_vision.py install` adds them to a transferred target.
+  `PI_QWEN4_VISION=0` keeps text only.
 - `PI_QWEN4_CONTEXT` overrides the Splash context default. An explicit
   `--context` takes precedence.
 - `PI_QWEN4_SPLASH_MEMORY` sets the initial Splash memory budget. It defaults to

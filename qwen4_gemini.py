@@ -44,12 +44,39 @@ def text_of(part):
         return part["text"]
     if "inlineData" in part or "fileData" in part:
         data = part.get("inlineData") or part.get("fileData") or {}
-        return f"[{data.get('mimeType', 'file')} attachment omitted: this model reads text only]"
+        return f"[{data.get('mimeType', 'file')} attachment omitted: the model cannot read it here]"
     if "executableCode" in part:
         return part["executableCode"].get("code", "")
     if "codeExecutionResult" in part:
         return part["codeExecutionResult"].get("output", "")
     return ""
+
+
+def image_of(part):
+    """An inline image part as an OpenAI image_url part, or None for anything else."""
+    data = part.get("inlineData") or {}
+    mime = str(data.get("mimeType", ""))
+    if not mime.startswith("image/") or not data.get("data"):
+        return None
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data['data']}"}}
+
+
+def user_content(items):
+    """Text alone stays a string; with images it becomes OpenAI content parts in their order."""
+    if all(isinstance(item, str) for item in items):
+        return "".join(items)
+    parts = []
+    for item in items:
+        if isinstance(item, str):
+            if not item:
+                continue
+            if parts and parts[-1]["type"] == "text":
+                parts[-1]["text"] += item
+            else:
+                parts.append({"type": "text", "text": item})
+        else:
+            parts.append(item)
+    return parts
 
 
 def tool_output(response):
@@ -60,8 +87,9 @@ def tool_output(response):
     return json.dumps(response, ensure_ascii=False)
 
 
-def to_openai(body, model, effort=None, max_tokens=None, sampling=None, identity=None):
-    """Gemini GenerateContentRequest -> OpenAI chat completion request."""
+def to_openai(body, model, effort=None, max_tokens=None, sampling=None, identity=None, vision=False):
+    """Gemini GenerateContentRequest -> OpenAI chat completion request. With vision, inline images
+    go to the model; without it, each one becomes a note that it was left out."""
     messages = []
     system = "\n\n".join(text_of(p) for p in (body.get("systemInstruction") or {}).get("parts", []) if text_of(p))
     if identity and system:
@@ -78,12 +106,26 @@ def to_openai(body, model, effort=None, max_tokens=None, sampling=None, identity
         messages.append({"role": "system", "content": system})
     pending = []  # tool call ids of the last assistant turn, matched by name then order
     counter = 0
+    # Images in tool results: tool messages carry text only, so they follow the tool messages as user content.
+    tool_images = []
+
+    def emit_tool_images():
+        if tool_images:
+            messages.append({"role": "user", "content": [
+                {"type": "text", "text": "Images returned by the tool calls above:"}, *tool_images]})
+            tool_images.clear()
+
+    def media(part):
+        return (image_of(part) if vision else None) or text_of(part)
+
     for content in body.get("contents") or []:
         model_turn = content.get("role") == "model"
         said, calls, asked = [], [], []
 
         def flush():
             nonlocal said, calls, asked, pending
+            if said or calls or any(asked):
+                emit_tool_images()
             if said or calls:
                 message = {"role": "assistant", "content": "".join(said) or (None if calls else "")}
                 if calls:
@@ -91,7 +133,7 @@ def to_openai(body, model, effort=None, max_tokens=None, sampling=None, identity
                     pending = [(c["id"], c["function"]["name"]) for c in calls]
                 messages.append(message)
             if any(asked):
-                messages.append({"role": "user", "content": "".join(asked)})
+                messages.append({"role": "user", "content": user_content(asked)})
             said, calls, asked = [], [], []
 
         # agy sends function responses in "model" turns too, so parts decide the message type.
@@ -113,8 +155,11 @@ def to_openai(body, model, effort=None, max_tokens=None, sampling=None, identity
                     match = next((p for p in pending if p[1] == result.get("name")), pending[0] if pending else None)
                     call_id = match[0] if match else f"call_{counter}"
                 pending = [p for p in pending if p[0] != call_id]
+                extra = [media(p) for p in result.get("parts") or [] if "inlineData" in p or "fileData" in p]
+                notes = [item for item in extra if isinstance(item, str)]
+                tool_images.extend(item for item in extra if not isinstance(item, str))
                 messages.append({"role": "tool", "tool_call_id": call_id,
-                                 "content": tool_output(result.get("response"))})
+                                 "content": "\n".join([tool_output(result.get("response")), *notes])})
             elif model_turn:
                 if asked:
                     flush()
@@ -122,8 +167,9 @@ def to_openai(body, model, effort=None, max_tokens=None, sampling=None, identity
             else:
                 if said or calls:
                     flush()
-                asked.append(text_of(part))
+                asked.append(media(part))
         flush()
+    emit_tool_images()
     request = {"model": model, "messages": messages, "stream": True,
                "stream_options": {"include_usage": True}}
     tools = [{"type": "function", "function": {
@@ -295,7 +341,8 @@ class Handler(BaseHTTPRequestHandler):
             self.error(404, f"Unsupported method {method}")
             return
         server = self.server
-        request = to_openai(body, server.variant, server.effort, server.max_tokens, server.sampling, server.identity)
+        request = to_openai(body, server.variant, server.effort, server.max_tokens, server.sampling, server.identity,
+                            server.vision)
         if server.control:
             request["pi_qwen4"] = server.control
         upstream = Request(server.endpoint + "/v1/chat/completions", json.dumps(request).encode(),
@@ -361,11 +408,12 @@ class GeminiAdapter(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, endpoint, token, variant, context, max_tokens, control=None, sampling=None,
-                 effort=None, label="Qwen4 35B A3B", port=0, verbose=False):
+                 effort=None, label="Qwen4 35B A3B", port=0, verbose=False, vision=False):
         self.endpoint, self.token, self.variant = endpoint.rstrip("/"), token, variant
         self.context, self.max_tokens, self.control = context, max_tokens, control
         self.sampling, self.effort, self.label, self.verbose = sampling or {}, effort, label, verbose
         self.label_id = "qwen4"
+        self.vision = vision
         self.identity = (f"The model answering in this session is {label}, served by pi-qwen4-server; "
                          "name it when asked which model you are.")
         super().__init__(("127.0.0.1", port), Handler)
