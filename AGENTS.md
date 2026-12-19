@@ -14,6 +14,21 @@
   API to Pi. Check CLI help after changing options and test the normal wrapper
   entry point after changing startup or provider behavior.
 
+## General-purpose harness design
+
+- Never tune prompts or harness behavior to a benchmark or an individual
+  task. Improve reusable context, memory, tool execution and verification
+  mechanisms. Base decisions on signals available in ordinary use.
+- Keep dataset names, task IDs, fixture paths, expected answers, grader
+  behavior and prior solutions out of the agent's instructions, memory and
+  routing. Keep benchmark adapters and scoring separate from the agent.
+  Start each trial with isolated state. Never pass hidden tests to the agent.
+- Freeze prompts and unrelated settings when measuring context changes.
+  Record any generic tool or instruction change as a separate variable.
+  Use failures to form general hypotheses. After inspecting results, treat
+  those tasks as development data. Confirm gains on previously unseen tasks
+  with the policy frozen before promoting a change.
+
 ## Benchmark evaluation
 
 - Optimize context management for verified task quality first, then successful
