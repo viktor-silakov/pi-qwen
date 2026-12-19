@@ -8,7 +8,7 @@ PI_REMOTE_BIN_DIR="${PI_QWEN4_BIN_DIR:-$HOME/.local/bin}"
 PI_REMOTE_PI_PREFIX="${PI_QWEN4_PI_PREFIX:-$HOME/.local/share/pi-qwen4/pi}"
 PI_REMOTE_REF="main"
 PI_REMOTE_SOURCE=""
-PI_REMOTE_VERSION="0.84.2"
+PI_REMOTE_VERSION="1.10.0"
 
 usage() {
   cat <<'EOF'
@@ -168,7 +168,7 @@ fd,name=tempfile.mkstemp(prefix='.pi-qwen4-remote-',dir=bin_dir)
 with os.fdopen(fd,'w') as f:f.write(shim)
 os.chmod(name,0o755)
 os.replace(name,command)
-(prefix/'install.json').write_text(json.dumps({'commit':commit,'pi_version':'0.84.2'},indent=2)+'\n')
+(prefix/'install.json').write_text(json.dumps({'commit':commit,'pi_version':'1.10.0'},indent=2)+'\n')
 print('Installed:',command)
 print('Revision:',commit)
 print('Sessions:',prefix/'state')

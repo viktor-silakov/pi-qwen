@@ -32,6 +32,17 @@ PROVIDER = "qwen4-local"
 EFFORTS = ("off", "low", "medium", "high", "xhigh", "max")
 SAMPLING_OPTIONS = ("temperature", "top_p", "top_k", "seed", "repeat_penalty")
 DEFAULT_OUTPUT_CEILING = 16 * 1024
+# Pi packages every profile gets once, at exact versions. `pi remove <source>` keeps one removed;
+# PI_QWEN4_PACKAGES=0 skips installing them.
+PI_PACKAGES = (
+    "git:github.com/KristjanPikhof/Pi-Agent-Goal@1425824a94ee376df6308fae1a9f338695ad0b91",  # /goal
+    "npm:@asm3r96/pi-loops@0.2.0",  # /loop
+    "npm:pi-you-should-know@0.2.1",  # /ysk
+    "npm:@juicesharp/rpiv-todo@2.16.0",
+    "npm:@juicesharp/rpiv-ask-user-question@2.16.0",
+    "npm:pi-context-view@0.10.0",
+    "npm:cc-safety-net@2.9.6",
+)
 MAX_CONTEXT = 1024 * 1024
 SPLASH_CONTEXT = MAX_CONTEXT
 HTTP = build_opener(ProxyHandler({}))
@@ -289,6 +300,50 @@ def pi_profile():
     return profile
 
 
+def package_name(source):
+    """A package source without its version or ref: npm:@a/b@1.0 -> npm:@a/b."""
+    kind, _, body = source.partition(":")
+    at = body.rfind("@")
+    return kind + ":" + (body[:at] if at > 0 else body)
+
+
+def prepare_packages(pi, profile, provider):
+    """Install the bundled Pi packages once per profile and point /ysk at the local model."""
+    with LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        briefing = profile / "you-should-know.json"
+        if not briefing.exists():
+            model = f"{provider}/{MODEL}"
+            briefing.write_text(json.dumps({"rankModel": model, "chatModel": model}, indent=2) + "\n")
+        if os.environ.get("PI_QWEN4_PACKAGES", "").strip().lower() in ("0", "false", "no", "off"):
+            return
+        marker = profile / "pi-qwen4-packages.json"
+        try:
+            installed = [source for source in json.loads(marker.read_text()) if isinstance(source, str)]
+        except (OSError, ValueError, TypeError):
+            installed = []
+        env = dict(os.environ, PI_CODING_AGENT_DIR=str(profile), PI_TELEMETRY="0")
+        env.pop("PI_OFFLINE", None)
+        current = {package_name(source) for source in PI_PACKAGES}
+        for source in [source for source in installed if source not in PI_PACKAGES]:
+            if package_name(source) in current:  # a newer pin replaces this one
+                subprocess.run([pi, "remove", source], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            installed.remove(source)
+        for source in PI_PACKAGES:
+            if source in installed:
+                continue
+            print(f"pi-qwen4: installing Pi package {source}", file=sys.stderr, flush=True)
+            result = subprocess.run([pi, "install", source], env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if result.returncode:
+                reason = (result.stderr.strip().splitlines() or ["no output"])[-1]
+                print(f"pi-qwen4: skipped {source}: {reason}", file=sys.stderr, flush=True)
+                continue
+            installed.append(source)
+        marker.write_text(json.dumps(installed, indent=2) + "\n")
+
+
 def tokens(value):
     match = re.fullmatch(r"([1-9][0-9]*)([km])?", value.lower())
     if not match:
@@ -358,6 +413,8 @@ def launch():
         parser.error("ollama was not found on PATH")
 
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    profile = pi_profile()
+    prepare_packages(pi, profile, PROVIDER)
     with acquire_client(args.backend, context) as socket_lease:
         socket_lease.settimeout(160)
         with socket_lease.makefile("rb") as message:
@@ -380,7 +437,7 @@ def launch():
             parameters = {}
         settings = json.dumps(dict(endpoint=endpoint, variant=variant, model=MODEL, provider=PROVIDER,
                                    context=context, maxTokens=maximum, backend=args.backend, sampling=parameters))
-        env = dict(os.environ, PI_CODING_AGENT_DIR=str(pi_profile()), PI_OFFLINE="1", PI_TELEMETRY="0",
+        env = dict(os.environ, PI_CODING_AGENT_DIR=str(profile), PI_OFFLINE="1", PI_TELEMETRY="0",
                    PI_QWEN4_CONFIG=settings)
         # Keep the lease open across exec so the kernel releases it even if Pi is killed.
         socket_lease.set_inheritable(True)

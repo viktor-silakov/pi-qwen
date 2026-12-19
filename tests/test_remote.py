@@ -43,6 +43,7 @@ class RemoteEnvironmentTests(unittest.TestCase):
                 patch.object(remote.local, "ISOLATED_PI", self.pi), \
                 patch.object(remote.local, "STATE", self.root / "state"), \
                 patch.object(remote.local, "pi_profile", return_value=self.root / "profile"), \
+                patch.object(remote.local, "prepare_packages"), \
                 patch.object(remote, "request_json", return_value=state,
                              side_effect=None if network_allowed else AssertionError("Unexpected network request")) as request, \
                 patch.object(remote.os, "execve") as execute:
@@ -125,6 +126,7 @@ class RemoteVstermTests(unittest.TestCase):
                 patch.object(remote.local, "ISOLATED_PI", self.pi), \
                 patch.object(remote.local, "STATE", self.root / "state"), \
                 patch.object(remote.local, "pi_profile", return_value=self.root / "profile"), \
+                patch.object(remote.local, "prepare_packages"), \
                 patch.object(remote.signal, "signal"), \
                 patch.object(remote, "request_json", return_value=state or dict(context=262144, memory="26G"),
                              side_effect=error) as request:

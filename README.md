@@ -23,12 +23,12 @@ git clone https://github.com/viktor-silakov/pi-qwen.git "$HOME/Projects/pi-qwen"
 cd "$HOME/Projects/pi-qwen"
 
 npm install --global --ignore-scripts --prefix "$HOME/.local/share/pi-qwen4/pi" \
-  @earendil-works/pi-coding-agent@0.84.2
+  @earendil-works/pi-coding-agent@1.10.0
 ln -s "$PWD/pi-qwen4" "$HOME/.local/bin/pi-qwen4"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Pi 0.84.2 is installed privately for the wrapper. Add the PATH export to your
+Pi 1.10.0 is installed privately for the wrapper. Add the PATH export to your
 shell configuration for future sessions.
 
 Follow the [asset setup and verification guide](docs/setup.md) to install Splash
@@ -52,6 +52,25 @@ discovers shared skills automatically with its standard discovery.
 
 For setup and maintenance tasks, see [AGENTS.md](AGENTS.md).
 
+## Bundled Pi packages
+
+On first launch, `pi-qwen4` and `pi-qwen4-remote` install these packages at exact
+versions into their private Pi profile; later launches start offline:
+
+| Package | Adds |
+| --- | --- |
+| [Pi-Agent-Goal](https://github.com/KristjanPikhof/Pi-Agent-Goal) | `/goal`: a reviewed objective with acceptance criteria and progress |
+| [pi-loops](https://www.npmjs.com/package/@asm3r96/pi-loops) | `/loop`: a runtime for supervised workflows you define |
+| [pi-you-should-know](https://www.npmjs.com/package/pi-you-should-know) | `/ysk`: a private briefing of the session, answered by the local model |
+| [rpiv-todo](https://www.npmjs.com/package/@juicesharp/rpiv-todo) | a todo list for the model that survives compaction |
+| [rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) | structured questions instead of guesses |
+| [pi-context-view](https://www.npmjs.com/package/pi-context-view) | a view of what fills the context |
+| [cc-safety-net](https://www.npmjs.com/package/cc-safety-net) | blocks destructive commands and secret-file reads |
+
+The Qwen4 provider also registers the model as a decision (`classifier`) model,
+which `/ysk` uses to rank session events. `pi remove <source>` in that profile keeps
+a package removed; `PI_QWEN4_PACKAGES=0` skips installing them.
+
 ## LAN server and remote Pi client
 
 Install just the client on a Mac or Linux computer (Python 3.9+, Node.js 22.19+
@@ -61,7 +80,7 @@ and npm required):
 curl -fsSL https://raw.githubusercontent.com/viktor-silakov/pi-qwen/main/install-remote.sh | bash
 ```
 
-The installer adds `~/.local/bin/pi-qwen4-remote` and installs Pi 0.84.2
+The installer adds `~/.local/bin/pi-qwen4-remote` and installs Pi 1.10.0
 privately. It does not download model weights. Run the same command to update;
 sessions are preserved. Copy the server token as described in the
 [LAN setup guide](docs/lan.md), then connect:
