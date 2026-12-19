@@ -134,13 +134,27 @@ class VisionTests(unittest.TestCase):
         self.assertTrue(local.splash_vision())
 
     def test_splash_command_drops_language_only_with_a_tower(self):
-        package = self.home / "splash-1.7.7-arm64-macos26"
+        package = self.home / local.SPLASH_PACKAGE_NAME
         for path in (package / "python/bin/python3", package / "install/launcher.py", self.home / "qwen4-draft/model.safetensors"):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("")
         self.assertIn("--language-only", local.splash_command(8192, "26G"))
         self.install()
         self.assertNotIn("--language-only", local.splash_command(8192, "26G"))
+
+    def test_splash_command_takes_the_kv_format_from_the_environment(self):
+        package = self.home / local.SPLASH_PACKAGE_NAME
+        for path in (package / "python/bin/python3", package / "install/launcher.py", self.home / "qwen4-draft/model.safetensors"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        self.install()
+        command = local.splash_command(8192, "26G")
+        self.assertEqual(command[command.index("--kv-format") + 1], "int8")
+        with patch.dict(os.environ, {"PI_QWEN4_SPLASH_KV": "NVFP4"}):
+            command = local.splash_command(8192, "26G")
+        self.assertEqual(command[command.index("--kv-format") + 1], "nvfp4")
+        with patch.dict(os.environ, {"PI_QWEN4_SPLASH_KV": "fp8"}), self.assertRaises(RuntimeError):
+            local.splash_command(8192, "26G")
 
 
 if __name__ == "__main__":
