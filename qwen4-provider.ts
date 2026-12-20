@@ -13,6 +13,8 @@ interface Settings {
   sampling: Record<string, number>;
   remote?: boolean;
   memory?: string;
+  // The server's Splash holds a vision tower and serves images.
+  vision?: boolean;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -118,7 +120,7 @@ export default function (pi: ExtensionAPI) {
           off: "none", minimal: null, low: "low", medium: "medium",
           high: "high", xhigh: "xhigh", max: "max",
         },
-        input: settings.backend === "splash" ? ["text"] : ["text", "image"],
+        input: settings.backend === "splash" && !settings.vision ? ["text"] : ["text", "image"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: settings.context,
         maxTokens: settings.maxTokens,
