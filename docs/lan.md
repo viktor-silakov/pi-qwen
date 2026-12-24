@@ -50,6 +50,11 @@ The Pi conversation stays on the client; the engine's prompt/KV cache is lost.
 `idle_timeout_seconds` and `idle_seconds`. When paused, `paused` is true
 and `ready` is false; the gateway remains reachable and can wake the model.
 
+To free the memory right away, run `pi-qwen4-remote --pause` (or send an
+authenticated `POST /pause` with an empty JSON body). It unloads Splash at once
+and prints the status. A running request is never interrupted: the server answers
+409 and leaves the model loaded. The next request wakes the model as usual.
+
 By default the gateway binds only `127.0.0.1`. Set `--host` to the Mac's LAN
 address to expose only that interface, or `0.0.0.0` to listen on all IPv4
 interfaces. Allow the chosen port in the Mac's firewall if necessary.
