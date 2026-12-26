@@ -13,7 +13,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from qwen4_common import ROOT, local, request_json, validate_capacity, validate_sampling
+from qwen4_common import ROOT, local, memory_bytes, request_json, validate_capacity, validate_sampling
 
 CLIENTS = ("pi", "agy")
 
@@ -224,6 +224,10 @@ def connect(args, parser, endpoint, token, sampling, pi_args, forward):
     context = args.context if args.context is not None else state["context"]
     memory = (args.memory or state["memory"]).upper()
     validate_capacity(context, memory)
+    if type(state.get("context_limit")) is int and context > state["context_limit"]:
+        raise RuntimeError(f"Server returned HTTP 400: context exceeds the server limit of {state['context_limit']}")
+    if isinstance(state.get("memory_limit"), str) and memory_bytes(memory) > memory_bytes(state["memory_limit"]):
+        raise RuntimeError("Server returned HTTP 400: memory exceeds the server's --memory-limit")
     maximum = args.max_tokens or min(local.DEFAULT_OUTPUT_CEILING, context // 2)
     if maximum >= context:
         parser.error("--max-tokens must be less than --context")
@@ -241,18 +245,18 @@ def connect(args, parser, endpoint, token, sampling, pi_args, forward):
         if not instructions.is_file() or not skills.is_dir():
             parser.error("--system-agents requires ~/.agents/AGENTS.md and ~/.agents/skills on this client")
         pi_args = ["--append-system-prompt", str(instructions), "--skill", str(skills), *pi_args]
-    state = request_json(endpoint, "/configure", token, {"context": context, "memory": memory})
-    if args.configure_only:
-        print(json.dumps(state, indent=2))
-        return
-    if args.client == "agy":
+    if args.configure_only or args.client == "agy":
+        state = request_json(endpoint, "/configure", token, {"context": context, "memory": memory})
+        if args.configure_only:
+            print(json.dumps(state, indent=2))
+            return
         return run_agy(agy, endpoint, token, dict(context=context, memory=memory), maximum, sampling,
                        args.effort if args.explicit_effort else None, pi_args, vision=bool(state.get("vision")))
     local.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings = dict(endpoint=endpoint, variant=local.SPLASH_MODEL, model=local.MODEL,
                     provider="qwen4-lan", context=context, maxTokens=maximum,
                     backend="splash", sampling=sampling, remote=True, memory=memory,
-                    vision=bool(state.get("vision")))
+                    warmup=True, vision=bool(state.get("vision")))
     profile = local.pi_profile()
     local.prepare_packages(pi, profile, settings["provider"])
     env = dict(os.environ, PI_CODING_AGENT_DIR=str(profile), PI_OFFLINE="1", PI_TELEMETRY="0",

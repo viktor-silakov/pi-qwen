@@ -42,9 +42,16 @@ the model nor reset the timer, so monitoring does not prevent resource release.
 
 The next valid generation or `POST /configure` starts Splash automatically,
 using the requested context/memory or the last configuration if omitted.
-Clients do not need to reconnect or use a different command. Waking takes
-the normal model loading and warmup time, so the first reply takes longer.
-The Pi conversation stays on the client; the engine's prompt/KV cache is lost.
+Clients do not need to reconnect or use a different command. Launching
+interactive Pi checks `GET /status` (validating `--context` and `--memory`
+against the server's limits) and opens the TUI immediately without blocking on
+`POST /configure`, even when the server is paused. Once the session starts—or
+after `/qwen` changes settings—the provider warms the engine and system/tool/session
+prefix cache in the background; submitting a prompt aborts any in-flight warmup
+right away so the real turn runs first. `--configure-only` and `--client agy`
+still wait for `POST /configure` before exiting or starting. The Pi
+conversation stays on the client; the engine's prompt/KV cache is lost when
+unloaded.
 
 `pi-qwen4-remote --status` and `/qwen` show `paused`, `ready`,
 `idle_timeout_seconds` and `idle_seconds`. When paused, `paused` is true
@@ -317,7 +324,11 @@ with the generation. Clients that omit it use the current capacity:
 ```
 
 `POST /configure` accepts `{"context": 131072, "memory": "26G"}` and returns
-status after the new engine is ready. Token counts in JSON are integers;
+status after the new engine is ready. Setting `"warmup_prefix": true` inside
+`pi_qwen4` on `POST /v1/chat/completions` wakes/configures the engine and returns
+an empty HTTP 200 completion without forwarding a prefix-only message list to
+the backend (used by the Pi provider for background warmup, falling back to
+`POST /configure` on older gateways). Token counts in JSON are integers;
 CLI commands and `/qwen` also accept `k`/`m` suffixes (1024-based).
 
 ## Verification

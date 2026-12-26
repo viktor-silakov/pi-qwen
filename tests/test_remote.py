@@ -1,17 +1,23 @@
 """Verify client environment defaults at the Pi launch and server API boundary."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.machinery
 import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from qwen4_server import Engine, Gateway
 loader = importlib.machinery.SourceFileLoader("remote_client", str(ROOT / "pi-qwen4-remote"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 remote = importlib.util.module_from_spec(spec)
@@ -64,7 +70,27 @@ class RemoteEnvironmentTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--thinking") + 1], "medium")
         self.assertIn("--append-system-prompt", argv)
         self.assertIn("--skill", argv)
-        self.assertEqual(requests[-1].args[-1], dict(context=131072, memory="24G"))
+        self.assertTrue(config["warmup"])
+        self.assertEqual([c.args[1:] for c in requests], [("/status", "remote-env-test-token")])
+
+    def test_configure_only_applies_settings_synchronously(self):
+        call, requests = self.run_client(
+            {"PI_QWEN4_CONTEXT": "128k", "PI_QWEN4_MEMORY": "24g"},
+            flags=["--configure-only"],
+        )
+        self.assertIsNone(call)
+        self.assertEqual(
+            [c.args[1:] for c in requests],
+            [("/status", "remote-env-test-token"),
+             ("/configure", "remote-env-test-token", dict(context=131072, memory="24G"))],
+        )
+
+    def test_status_limits_reject_oversized_capacity_before_launching_pi(self):
+        state = dict(context=262144, memory="26G", context_limit=262144, memory_limit="26G")
+        with self.assertRaisesRegex(RuntimeError, "context exceeds the server limit of 262144"):
+            self.run_client(flags=["--context", "512k"], state=state)
+        with self.assertRaisesRegex(RuntimeError, "memory exceeds the server's --memory-limit"):
+            self.run_client(flags=["--memory", "32G"], state=state)
 
     def test_server_vision_turns_on_images_in_pi(self):
         call, _ = self.run_client(state=dict(context=262144, memory="26G", vision=True))
@@ -247,4 +273,192 @@ class AgyClientTests(unittest.TestCase):
         self.assertEqual(seen["argv"][0], str(self.agy))
         with self.assertRaises(SystemExit):
             self.run_agy(flags=["--client", "codex"])
+
+
+@unittest.skipUnless(remote.local.ISOLATED_PI.is_file() and os.access(remote.local.ISOLATED_PI, os.X_OK),
+                     "requires isolated Pi")
+class ProviderWarmupTests(unittest.TestCase):
+    """Verify qwen4-provider.ts background warmup, fallback, and prompt-time cancellation."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _run_pi_rpc(self, endpoint, config_overrides=None, on_ready=None):
+        config = dict(
+            endpoint=endpoint, variant="local/qwen4", model="qwen4:35b-a3b-nvfp4",
+            provider="qwen4-lan", context=16384, maxTokens=4096, backend="splash",
+            sampling={}, remote=True, memory="24G", warmup=True, vision=False,
+        )
+        if config_overrides:
+            config.update(config_overrides)
+        env = dict(
+            os.environ,
+            PI_CODING_AGENT_DIR=str(self.root / "agent"),
+            PI_OFFLINE="1",
+            PI_TELEMETRY="0",
+            PI_QWEN4_API_KEY="provider-warmup-token-1234567890",
+            PI_QWEN4_CONFIG=json.dumps(config),
+        )
+        proc = subprocess.Popen(
+            [str(remote.local.ISOLATED_PI), "--mode", "rpc", "--no-session",
+             "-e", str(ROOT / "qwen4-provider.ts"), "--provider", "qwen4-lan",
+             "--model", "qwen4:35b-a3b-nvfp4"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=env, text=True,
+        )
+        chunks = []
+        reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read()), daemon=True)
+        reader.start()
+        try:
+            if on_ready:
+                on_ready(proc)
+            proc.stdin.close()
+            reader.join(timeout=15)
+            err = proc.stderr.read()
+            proc.stdout.close()
+            proc.stderr.close()
+            proc.wait(timeout=15)
+            return proc.returncode, "".join(chunks), err
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_session_start_warms_paused_gateway_without_forwarding(self):
+        upstream_payloads = []
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                upstream_payloads.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"choices":[{"message":{"content":"OK"}}]}')
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        starts = []
+
+        class Proc:
+            def poll(self):
+                return None
+
+        @contextmanager
+        def factory(context, memory):
+            starts.append((context, memory))
+            yield f"http://127.0.0.1:{upstream.server_port}", Proc()
+
+        engine = Engine(8192, "26G", 1048576, "26G", factory)
+        gateway = Gateway(("127.0.0.1", 0), engine, "provider-warmup-token-1234567890")
+        threads = [threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+                   for s in (upstream, gateway)]
+        for t in threads:
+            t.start()
+        try:
+            def wait_for_warm(_proc):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if engine.status()["ready"]:
+                        return
+                    time.sleep(0.05)
+                self.fail("Warmup did not wake the paused gateway in time")
+
+            rc, _, err = self._run_pi_rpc(f"http://127.0.0.1:{gateway.server_port}", on_ready=wait_for_warm)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(starts, [(16384, "24G")])
+            self.assertEqual(upstream_payloads, [])
+        finally:
+            gateway.shutdown()
+            gateway.server_close()
+            upstream.shutdown()
+            upstream.server_close()
+            engine.stop()
+            for t in threads:
+                t.join(5)
+
+    def test_legacy_gateway_fallback_and_prompt_cancels_inflight_warmup(self):
+        events = []
+        warmup_started = threading.Event()
+        release_warmup = threading.Event()
+        prompt_seen = threading.Event()
+        mode = {"legacy": True}
+
+        class MockServer(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                events.append((self.path, body))
+                if self.path == "/v1/chat/completions" and body.get("pi_qwen4", {}).get("warmup_prefix"):
+                    if mode["legacy"]:
+                        msg = b'{"error":{"message":"Configuration accepts only context and memory"}}'
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(msg)))
+                        self.end_headers()
+                        self.wfile.write(msg)
+                        return
+                    warmup_started.set()
+                    release_warmup.wait(5)
+                    return
+                if self.path == "/configure":
+                    resp = json.dumps({"context": body["context"], "memory": body["memory"], "ready": True}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(resp)))
+                    self.end_headers()
+                    self.wfile.write(resp)
+                    return
+                if self.path == "/v1/chat/completions":
+                    prompt_seen.set()
+                    sse = (b'data: {"id":"1","choices":[{"index":0,"delta":{"content":"OK"}}]}\n\n'
+                           b'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+                           b'data: [DONE]\n\n')
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(sse)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), MockServer)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            # 1) Legacy server returns 400 -> provider falls back to POST /configure.
+            def wait_for_configure(_proc):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if any(path == "/configure" for path, _ in events):
+                        return
+                    time.sleep(0.05)
+                self.fail("Provider did not fall back to /configure")
+
+            rc, _, err = self._run_pi_rpc(f"http://127.0.0.1:{server.server_port}", on_ready=wait_for_configure)
+            self.assertEqual(rc, 0, err)
+            configure_calls = [b for path, b in events if path == "/configure"]
+            self.assertEqual(configure_calls, [{"context": 16384, "memory": "24G"}])
+
+            # 2) Submitting a real prompt aborts an in-flight warmup immediately.
+            events.clear()
+            mode["legacy"] = False
+
+            def interrupt_warmup(proc):
+                self.assertTrue(warmup_started.wait(10), "Warmup request never arrived")
+                proc.stdin.write(json.dumps({"type": "prompt", "message": "Say OK"}) + "\n")
+                proc.stdin.flush()
+                self.assertTrue(prompt_seen.wait(10), "Real prompt did not arrive while warmup was blocked")
+
+            rc, _, err = self._run_pi_rpc(f"http://127.0.0.1:{server.server_port}", on_ready=interrupt_warmup)
+            self.assertEqual(rc, 0, err)
+        finally:
+            release_warmup.set()
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
 

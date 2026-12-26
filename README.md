@@ -135,12 +135,16 @@ and global-instruction environment settings. In a running remote Pi session:
 ```
 
 Context and memory changes restart Splash between requests. Effort, output
-limits and sampling change per request. The gateway streams replies, requires
-a bearer token, and keeps running after clients exit. After five minutes idle,
-it unloads Splash to release resources; the next request wakes it automatically.
-Set `--idle-timeout 10m` to change the delay, or `--idle-timeout 0` to disable it.
-`pi-qwen4-remote --pause` unloads it right away. See the
-[LAN setup guide](docs/lan.md) for installation, token transfer and API examples.
+limits and sampling change per request. Interactive Pi opens its TUI
+immediately after checking `/status` and warms the engine and system/tool
+prefix cache in the background (local Splash sessions also warm their prefix in
+the background; `PI_QWEN4_WARMUP=0` disables warmup). The gateway streams
+replies, requires a bearer token, and keeps running after clients exit. After
+five minutes idle, it unloads Splash to release resources; the next request
+wakes it automatically. Set `--idle-timeout 10m` to change the delay, or
+`--idle-timeout 0` to disable it. `pi-qwen4-remote --pause` unloads it right
+away. See the [LAN setup guide](docs/lan.md) for installation, token transfer
+and API examples.
 
 ## Images
 

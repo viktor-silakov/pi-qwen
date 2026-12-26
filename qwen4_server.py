@@ -215,14 +215,22 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             raise ValueError("Expected a JSON object")
         control = payload if self.path == "/configure" else payload.pop("pi_qwen4", {})
-        if not isinstance(control, dict) or set(control) - {"context", "memory"}:
-            raise ValueError("Configuration accepts only context and memory")
+        if self.path == "/configure":
+            if not isinstance(control, dict) or set(control) - {"context", "memory"}:
+                raise ValueError("Configuration accepts only context and memory")
+        else:
+            if not isinstance(control, dict) or set(control) - {"context", "memory", "warmup_prefix"}:
+                raise ValueError("Configuration accepts only context, memory, and warmup_prefix")
+            if "warmup_prefix" in control and not isinstance(control["warmup_prefix"], bool):
+                raise ValueError("warmup_prefix must be a boolean")
         # Validate before waiting, and resolve unspecified defaults under the lock.
         snapshot = engine.status()
         engine.validate(control.get("context", snapshot["context"]), control.get("memory", snapshot["memory"]))
         if self.path == "/v1/chat/completions":
             if payload.get("model") != local.SPLASH_MODEL:
                 raise ValueError(f"model must be {local.SPLASH_MODEL}")
+            if not isinstance(payload.get("messages"), list):
+                raise ValueError("messages must be an array")
             sampling = {key: payload[key] for key in (
                 "temperature", "top_p", "top_k", "seed", "repetition_penalty") if key in payload}
             validate_sampling(sampling)
@@ -243,6 +251,15 @@ class Handler(BaseHTTPRequestHandler):
             state = engine.configure(context, control.get("memory", snapshot["memory"]))
             if self.path == "/configure":
                 self.send_json(200, state)
+                return
+            if control.get("warmup_prefix"):
+                self.send_json(200, {
+                    "id": "chatcmpl-warmup",
+                    "object": "chat.completion",
+                    "model": local.SPLASH_MODEL,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "length"}],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                })
                 return
             request = Request(engine.endpoint + self.path, json.dumps(payload).encode(),
                               {"Content-Type": "application/json"})
