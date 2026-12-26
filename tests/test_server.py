@@ -273,6 +273,35 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(self.engine.status()["context"], 16384)
 
+    def test_warmup_prefix_wakes_and_configures_without_forwarding(self):
+        with self.request("/pause", {}) as response:
+            self.assertTrue(json.load(response)["paused"])
+        with self.request("/v1/chat/completions", dict(
+                model="local/qwen4", messages=[{"role": "system", "content": "system prompt"}],
+                max_tokens=1, stream=False,
+                pi_qwen4={"context": 16384, "memory": "24G", "warmup_prefix": True})) as response:
+            body = json.load(response)
+        self.assertEqual(body["id"], "chatcmpl-warmup")
+        self.assertEqual(body["model"], "local/qwen4")
+        self.assertEqual(body["choices"][0]["finish_reason"], "length")
+        self.assertEqual(body["usage"]["total_tokens"], 0)
+        self.assertEqual(self.upstream.payloads, [])
+        self.assertEqual(self.starts, [(8192, "26G"), (16384, "24G")])
+        status = self.engine.status()
+        self.assertTrue(status["ready"])
+        self.assertFalse(status["paused"])
+
+        for bad in (
+                self.completion(pi_qwen4={"warmup_prefix": "yes"}),
+                self.completion(pi_qwen4={"warmup_prefix": 1}),
+                dict(model="local/qwen4", messages="not-a-list", pi_qwen4={"warmup_prefix": True}),
+        ):
+            with self.assertRaises(HTTPError) as error:
+                self.request("/v1/chat/completions", bad)
+            self.assertEqual(error.exception.code, 400)
+        self.assertEqual(len(self.starts), 2)
+        self.assertEqual(self.upstream.payloads, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -458,6 +458,7 @@ def launch():
             parameters = {}
         settings = json.dumps(dict(endpoint=endpoint, variant=variant, model=MODEL, provider=PROVIDER,
                                    context=context, maxTokens=maximum, backend=args.backend, sampling=parameters,
+                                   warmup=args.backend == "splash",
                                    vision=args.backend == "splash" and splash_vision()))
         env = dict(os.environ, PI_CODING_AGENT_DIR=str(profile), PI_OFFLINE="1", PI_TELEMETRY="0",
                    PI_QWEN4_CONFIG=settings)
