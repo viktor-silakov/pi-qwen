@@ -86,6 +86,18 @@ class Engine:
         finally:
             self.lock.release()
 
+    def pause(self):
+        """Unload now; returns None instead of waiting when a request owns the engine."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            if self.runtime is not None and not self.closing:
+                self.stop(paused=True)
+                print("Paused on request; Splash unloaded. The next request wakes it.", flush=True)
+            return self.status()
+        finally:
+            self.lock.release()
+
     def configure(self, context, memory):
         """Caller owns the request lock, so an active stream cannot be interrupted."""
         if self.closing:
@@ -180,6 +192,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET" and self.path == "/v1/models":
             self.send_json(200, {"object": "list", "data": [
                 {"id": local.SPLASH_MODEL, "object": "model", "owned_by": "local"}]})
+            return
+        if self.command == "POST" and self.path == "/pause":
+            state = engine.pause()
+            if state is None:
+                self.send_json(409, {"error": {"message": "A request is running; pause after it finishes"}})
+            else:
+                self.send_json(200, state)
             return
         if self.command != "POST" or self.path not in ("/configure", "/v1/chat/completions"):
             self.send_json(404, {"error": {"message": "Unknown endpoint"}})

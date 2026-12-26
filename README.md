@@ -138,7 +138,8 @@ Context and memory changes restart Splash between requests. Effort, output
 limits and sampling change per request. The gateway streams replies, requires
 a bearer token, and keeps running after clients exit. After five minutes idle,
 it unloads Splash to release resources; the next request wakes it automatically.
-Set `--idle-timeout 10m` to change the delay, or `--idle-timeout 0` to disable it. See the
+Set `--idle-timeout 10m` to change the delay, or `--idle-timeout 0` to disable it.
+`pi-qwen4-remote --pause` unloads it right away. See the
 [LAN setup guide](docs/lan.md) for installation, token transfer and API examples.
 
 ## Images

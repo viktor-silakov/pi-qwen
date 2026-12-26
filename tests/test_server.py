@@ -142,6 +142,38 @@ class ServerTests(unittest.TestCase):
         self.now = 110
         self.assertTrue(self.engine.pause_if_idle())
 
+    def test_pause_unloads_now_and_the_next_request_wakes(self):
+        with self.request("/pause", {}) as response:
+            status = json.load(response)
+        self.assertTrue(status["paused"])
+        self.assertFalse(status["ready"])
+        self.assertEqual(len(self.stops), 1)
+        with self.request("/pause", {}) as response:
+            self.assertTrue(json.load(response)["paused"])
+        self.assertEqual(len(self.stops), 1)
+        with self.request("/v1/chat/completions", self.completion()) as response:
+            self.assertEqual(json.load(response)["choices"][0]["message"]["content"], "OK")
+        self.assertEqual(len(self.starts), 2)
+        self.assertTrue(self.engine.status()["ready"])
+
+    def test_pause_never_interrupts_a_stream(self):
+        stream = self.request("/v1/chat/completions", self.completion(stream=True))
+        self.assertTrue(self.upstream.stream_started.wait(2))
+        stream.readline()
+        with self.assertRaises(HTTPError) as caught:
+            self.request("/pause", {})
+        self.assertEqual(caught.exception.code, 409)
+        self.assertEqual(self.stops, [])
+        self.upstream.finish_stream.set()
+        stream.read()
+        stream.close()
+
+    def test_pause_requires_the_token(self):
+        with self.assertRaises(HTTPError) as caught:
+            self.request("/pause", {}, token="wrong")
+        self.assertEqual(caught.exception.code, 401)
+        self.assertEqual(self.stops, [])
+
     def test_idle_pause_can_be_disabled(self):
         self.idle_clock()
         self.engine.idle_timeout = 0

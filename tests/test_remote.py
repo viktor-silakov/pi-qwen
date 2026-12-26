@@ -170,6 +170,14 @@ class RemoteVstermTests(unittest.TestCase):
                                       {"PI_QWEN4_VSTERM": "gpu-mac", "PI_QWEN4_SERVER": "http://192.0.2.5:8787"})
         self.assertEqual(requests[0].args[0], "http://192.0.2.5:8787")
 
+    def test_pause_posts_to_the_server_and_starts_no_agent(self):
+        self.fake_vsterm("exit 9\n")
+        code, requests = self.run_client(["--no-vsterm", "--pause"], {"PI_QWEN4_SERVER": "http://192.0.2.5:8787"},
+                                         state=dict(paused=True, ready=False))
+        self.assertIsNone(code)
+        self.assertEqual([call.args[1:] for call in requests], [("/pause", "remote-env-test-token", {})])
+        self.assertFalse((self.root / "pi-config").exists())
+
     def test_failed_forward_reports_vsterm_error_before_any_request(self):
         self.fake_vsterm('echo "Error: Not signed in. Run vsterm login first" >&2\nexit 1\n')
         with self.assertRaisesRegex(RuntimeError, "Not signed in"):
