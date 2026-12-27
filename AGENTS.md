@@ -14,6 +14,10 @@
   API to Pi. Check CLI help after changing options and test the normal wrapper
   entry point after changing startup or provider behavior.
 
+## Backlog
+
+Use `$project-backlog` and `backlog summary`. Search before logging provider or setup gaps with a synthetic test and expected behavior. Omit model output and session logs. Update the outcome and run `backlog check` before handoff.
+
 ## Sensitive data (strict)
 
 The repository is public. Never commit host or machine names, vsterm tunnel
